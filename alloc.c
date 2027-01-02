@@ -41,15 +41,15 @@
 struct Pool {
     ptr_t mem;
     struct Pool *next;
-    struct Pool *prev;
 };
 
-static struct Pool pmem = { (ptr_t) 0, &pmem, &pmem };
+static struct Pool pmem = { (ptr_t) 0, &pmem };
 
 ptr_t
 Malloc(size_t n)
 {
     struct Pool *pool;
+    struct Pool *last;
 
     pool = malloc(sizeof *pool);
     if (pool == (ptr_t) 0) {
@@ -61,10 +61,11 @@ Malloc(size_t n)
 	child++;
 	stderror(ERR_NOMEM);
     }
+    last = pmem.next;
+    while (last->next != &pmem)
+	last = last->next;
+    last->next = pool;
     pool->next = &pmem;
-    pool->prev = pmem.prev;
-    pmem.prev->next = pool;
-    pmem.prev = pool;
     return pool->mem;
 }
 
@@ -77,15 +78,18 @@ Realloc(ptr_t p, size_t n)
     while (pool != &pmem && pool->mem != p)
 	pool = pool->next;
     if (pool == &pmem) {
+	struct Pool *last;
+
 	pool = malloc(sizeof *pool);
 	if (pool == (ptr_t) 0) {
 	    child++;
 	    stderror(ERR_NOMEM);
 	}
+	last = pmem.next;
+	while (last->next != &pmem)
+	    last = last->next;
+	last->next = pool;
 	pool->next = &pmem;
-	pool->prev = pmem.prev;
-	pmem.prev->next = pool;
-	pmem.prev = pool;
     }
     pool->mem = realloc(p, n);
     if (pool->mem == (ptr_t) 0) {
@@ -99,6 +103,7 @@ ptr_t
 Calloc(size_t s, size_t n)
 {
     struct Pool *pool;
+    struct Pool *last;
 
     pool = malloc(sizeof *pool);
     if (pool == (ptr_t) 0) {
@@ -110,10 +115,11 @@ Calloc(size_t s, size_t n)
 	child++;
 	stderror(ERR_NOMEM);
     }
+    last = pmem.next;
+    while (last->next != &pmem)
+	last = last->next;
+    last->next = pool;
     pool->next = &pmem;
-    pool->prev = pmem.prev;
-    pmem.prev->next = pool;
-    pmem.prev = pool;
     return pool->mem;
 }
 
@@ -121,14 +127,16 @@ void
 Free(ptr_t p)
 {
     struct Pool *pool;
+    struct Pool *past;
 
     if (p == (ptr_t) 0)
 	return;
     pool = pmem.next;
-    while (pool->mem != p)
+    while (pool->mem != p) {
+	past = pool;
 	pool = pool->next;
-    pool->prev->next = pool->next;
-    pool->next->prev = pool->prev;
+    }
+    past->next = pool->next;
     free(pool);
     free(p);
 }
