@@ -33,9 +33,15 @@
 #include <sys/types.h>
 #include <fcntl.h>
 #include <errno.h>
+#ifdef __linux__
+#include <bsd/stdlib.h>
+#include <bsd/string.h>
+#include <bsd/unistd.h>
+#else
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#endif
 #include <stdarg.h>
 
 #include "csh.h"
@@ -56,8 +62,6 @@ static Char *Dcp, **Dvp;	/* Input vector for Dreadc */
 #define	DEOF	-1
 
 #define	unDgetC(c)	Dpeekc = c
-
-#define QUOTES		(_QF|_QB|_ESC)	/* \ ' " ` */
 
 /*
  * The following variables give the information about the current
@@ -209,8 +213,8 @@ Dword(void)
     Char    wbuf[BUFSIZ];
     Char *wp = wbuf;
     int i = MAXWLEN;
-    bool dolflg;
-    bool    sofar = 0, done = 0;
+    int dolflg;
+    int    sofar = 0, done = 0;
 
     while (!done) {
 	done = 1;
@@ -389,7 +393,7 @@ Dgetdol(void)
     Char    name[4 * MAXVARLEN + 1];
     int     c, sc;
     int     subscr = 0, lwb = 1, upb = 0;
-    bool    dimen = 0, bitset = 0;
+    int    dimen = 0, bitset = 0;
     char    tnp;
     Char    wbuf[BUFSIZ];
     static Char *dolbang = NULL;
@@ -403,6 +407,7 @@ Dgetdol(void)
     else if (c == '?')
 	bitset++, c = DgetC(0);	/* $? tests existence */
     switch (c) {
+	static Char peekc;
 
     case '!':
 	if (dimen || bitset)
@@ -421,8 +426,17 @@ Dgetdol(void)
 	goto eatbrac;
 
     case '<' | QUOTE:
-	if (bitset)
-	    stderror(ERR_NOTALLOWED, "$?<");
+	if (bitset) {
+	    if (isatty(0) || peekc)
+		setDolp(STR1);
+	    else if (read(0, &c, 1) > 0) {
+		peekc = c;
+		setDolp(STR1);
+	    }
+	    else
+		setDolp(STR0);
+	    goto eatbrac;
+	}
 	if (dimen)
 	    stderror(ERR_NOTALLOWED, "$?#");
 	for (np = wbuf; read(OLDSTD, &tnp, 1) == 1; np++) {
@@ -442,6 +456,12 @@ Dgetdol(void)
 	 */
 	dolmod[dolnmod++] = 'q';
 	dolmcnt = 10000;
+	if (peekc) {
+	    c = peekc;
+	    peekc = 0;
+	    if (c != ('\n' | QUOTE))
+		unDgetC(c);
+	}
 	setDolp(wbuf);
 	goto eatbrac;
 
@@ -824,7 +844,7 @@ heredoc(Char *term)
     int     ocnt, lcnt, mcnt;
     Char *lbp, *obp, *mbp;
     Char  **vp;
-    bool    quoted;
+    int    quoted;
     char   tmp[] = "/tmp/sh.XXXXXXXX";
 
     if (mkstemp(tmp) < 0)
