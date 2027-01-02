@@ -38,57 +38,99 @@
 #include "csh.h"
 #include "extern.h"
 
-char   *memtop = NULL;		/* PWP: top of current memory */
-char   *membot = NULL;		/* PWP: bottom of allocatable memory */
+struct Pool {
+    ptr_t mem;
+    struct Pool *next;
+    struct Pool *prev;
+};
+
+static struct Pool pmem = { (ptr_t) 0, &pmem, &pmem };
 
 ptr_t
 Malloc(size_t n)
 {
-    ptr_t   ptr;
+    struct Pool *pool;
 
-    if (membot == NULL)
-	memtop = membot = sbrk(0);
-    if ((ptr = malloc(n)) == (ptr_t) 0) {
+    pool = malloc(sizeof *pool);
+    if (pool == (ptr_t) 0) {
 	child++;
 	stderror(ERR_NOMEM);
     }
-    return (ptr);
+    pool->mem = malloc(n);
+    if (pool->mem == (ptr_t) 0) {
+	child++;
+	stderror(ERR_NOMEM);
+    }
+    pool->next = &pmem;
+    pool->prev = pmem.prev;
+    pmem.prev->next = pool;
+    pmem.prev = pool;
+    return pool->mem;
 }
 
 ptr_t
 Realloc(ptr_t p, size_t n)
 {
-    ptr_t   ptr;
+    struct Pool *pool;
 
-    if (membot == NULL)
-	memtop = membot = sbrk(0);
-    if ((ptr = realloc(p, n)) == (ptr_t) 0) {
+    pool = pmem.next;
+    while (pool != &pmem && pool->mem != p)
+	pool = pool->next;
+    if (pool == &pmem) {
+	pool = malloc(sizeof *pool);
+	if (pool == (ptr_t) 0) {
+	    child++;
+	    stderror(ERR_NOMEM);
+	}
+	pool->next = &pmem;
+	pool->prev = pmem.prev;
+	pmem.prev->next = pool;
+	pmem.prev = pool;
+    }
+    pool->mem = realloc(p, n);
+    if (pool->mem == (ptr_t) 0) {
 	child++;
 	stderror(ERR_NOMEM);
     }
-    return (ptr);
+    return pool->mem;
 }
 
 ptr_t
 Calloc(size_t s, size_t n)
 {
-    ptr_t   ptr;
+    struct Pool *pool;
 
-    if (membot == NULL)
-	memtop = membot = sbrk(0);
-    if ((ptr = calloc(s, n)) == (ptr_t) 0) {
+    pool = malloc(sizeof *pool);
+    if (pool == (ptr_t) 0) {
 	child++;
 	stderror(ERR_NOMEM);
     }
-
-    return (ptr);
+    pool->mem = calloc(s, n);
+    if (pool->mem == (ptr_t) 0) {
+	child++;
+	stderror(ERR_NOMEM);
+    }
+    pool->next = &pmem;
+    pool->prev = pmem.prev;
+    pmem.prev->next = pool;
+    pmem.prev = pool;
+    return pool->mem;
 }
 
 void
 Free(ptr_t p)
 {
-    if (p)
-	free(p);
+    struct Pool *pool;
+
+    if (p == (ptr_t) 0)
+	return;
+    pool = pmem.next;
+    while (pool->mem != p)
+	pool = pool->next;
+    pool->prev->next = pool->next;
+    pool->next->prev = pool->prev;
+    free(pool);
+    free(p);
 }
 
 /*
@@ -102,7 +144,11 @@ void
 /*ARGSUSED*/
 showall(Char **v, struct command *t)
 {
-    memtop = (char *) sbrk(0);
-    (void) fprintf(cshout, "Allocated memory from 0x%lx to 0x%lx (%d).\n",
-	    (unsigned long) membot, (unsigned long) memtop, (int)(memtop - membot));
+    struct Pool *pool;
+    int i;
+
+    i = 0;
+    for (pool = pmem.next; pool != &pmem; pool = pool->next)
+	i++;
+    fprintf(cshout, "%d pools in use.\n", i);
 }
