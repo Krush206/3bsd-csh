@@ -93,3 +93,5 @@ extern unsigned char _cmap_lower[], _cmap_upper[];
 #define Iscntrl(c)  (cmap(c,_CTR) && !(((c) & META) && AsciiOnly))
 #define Isprint(c)  (!cmap(c,_CTR) && !(((c) & META) && AsciiOnly))
 #endif
+
+#define QUOTES (_QF|_QB|_ESC) /* \ ' " ` */
