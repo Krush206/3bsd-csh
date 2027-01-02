@@ -32,7 +32,11 @@
  *	@(#)extern.h	8.1 (Berkeley) 5/31/93
  */
 
+#ifdef __linux__
+#include <bsd/sys/cdefs.h>
+#else
 #include <sys/cdefs.h>
+#endif
 
 /*
  * csh.c
@@ -44,9 +48,9 @@ void	goodbye(void);
 void	importpath(Char *);
 void	initdesc(void);
 void	pintr(int);
-void	pintr1(bool);
+void	pintr1(int);
 void	printprompt(void);
-void	process(bool);
+void	process(int);
 void	rechist(void);
 void	untty(void);
 int	vis_fputc(int, FILE *);
@@ -84,6 +88,8 @@ void	 heredoc(Char *);
  */
 void	seterror(int, ...);
 void	stderror(int, ...);
+void	cleanup_push(jmp_buf_t *, void (*)(void *), void *);
+void	cleanup_pop(jmp_buf_t *);
 
 /*
  * exec.c
@@ -100,7 +106,7 @@ void	xechoit(Char **);
  * exp.c
  */
 int	expr(Char ***);
-int	exp0(Char ***, bool);
+int	exp0(Char ***, int);
 
 /*
  * file.c
@@ -135,6 +141,7 @@ void	dosetenv(Char **, struct command *);
 void	dosuspend(Char **, struct command *);
 void	doswbrk(Char **, struct command *);
 void	doswitch(Char **, struct command *);
+void	dotest(Char **, struct command *);
 void	doumask(Char **, struct command *);
 void	dounlimit(Char **, struct command *);
 void	dounsetenv(Char **, struct command *);
@@ -148,11 +155,13 @@ void	gotolab(Char *);
 int	srchx(Char *);
 void	unalias(Char **, struct command *);
 void	wfree(void);
+void	dofunction(Char **, struct command *);
+struct CommandList *retlist(struct command *t);
 
 /*
  * glob.c
  */
-Char	**dobackp(Char *, bool);
+Char	**dobackp(Char *, int);
 void	  Gcat(Char *, Char *);
 Char	 *globone(Char *, int);
 int	  Gmatch(Char *, Char *);
@@ -170,7 +179,7 @@ int	  sortscmp(const ptr_t, const ptr_t);
  */
 void	dohist(Char **, struct command *);
 struct Hist *
-	enthist(int, struct wordent *, bool);
+	enthist(int, struct wordent *, int);
 void	savehist(struct wordent *);
 
 /*
@@ -185,7 +194,7 @@ Char	*domod(Char *, int);
 void	 freelex(struct wordent *);
 int	 lex(struct wordent *);
 void	 prlex(FILE *, struct wordent *);
-int	 readc(bool);
+int	 readc(int);
 void	 settell(void);
 void	 unreadc(int);
 
@@ -227,6 +236,7 @@ void	alias(struct wordent *);
 void	freesyn(struct command *);
 struct command *
 	syntax(struct wordent *, struct wordent *, int);
+void	list(struct command *);
 
 /*
  * proc.c
@@ -241,7 +251,7 @@ void	donotify(Char **, struct command *);
 void	dostop(Char **, struct command *);
 void	dowait(Char **, struct command *);
 void	palloc(int, struct command *);
-void	panystop(bool);
+void	panystop(int);
 void	pchild(int);
 void	pendjob(void);
 struct process *
@@ -254,6 +264,7 @@ void	prestjob(void);
 void	psavejob(void);
 void	pstart(struct process *, int);
 void	pwait(void);
+void	pfree(struct process *);
 
 /*
  * sem.c
@@ -280,6 +291,7 @@ void	 unsetv(Char *);
 void	 setNS(Char *);
 void	 shift(Char **, struct command *);
 void	 plist(struct varent *);
+void	 setv(Char *, Char *);
 
 /*
  * time.c
