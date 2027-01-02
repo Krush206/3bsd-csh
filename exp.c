@@ -32,10 +32,19 @@
 
 #include <sys/types.h>
 #include <sys/stat.h>
+#ifdef __linux__
+#include <bsd/stdlib.h>
+#include <bsd/unistd.h>
+#else
 #include <stdlib.h>
 #include <unistd.h>
+#endif
 #ifndef SHORT_STRINGS
+#ifdef __linux__
+#include <bsd/string.h>
+#else
 #include <string.h>
+#endif
 #endif /* SHORT_STRINGS */
 #include <stdarg.h>
 
@@ -59,19 +68,22 @@
 #define EQMATCH 7
 #define NOTEQMATCH 8
 
-static int	exp1(Char ***, bool);
-static int	exp2_(Char ***, bool);
-static int	exp2a(Char ***, bool);
-static int	exp2b(Char ***, bool);
-static int	exp2c(Char ***, bool);
-static Char *	exp3(Char ***, bool);
-static Char *	exp3a(Char ***, bool);
-static Char *	exp4(Char ***, bool);
-static Char *	exp5(Char ***, bool);
-static Char *	exp6(Char ***, bool);
+static int	exp1(Char ***, int);
+static int	exp2_(Char ***, int);
+static int	exp2a(Char ***, int);
+static int	exp2b(Char ***, int);
+static int	exp2c(Char ***, int);
+static Char *	exp3(Char ***, int);
+static Char *	exp3a(Char ***, int);
+static Char *	exp4(Char ***, int);
+static Char *	exp5(Char ***, int);
+static Char *	exp6(Char ***, int);
 static void	evalav(Char **);
 static int	isa(Char *, int);
 static int	egetn(Char *);
+static Char *	Tfix(Char *, Char ***, int);
+static int	blkcmp(Char **, Char **);
+static void	blkclean(void *);
 
 #ifdef EDEBUG
 static void	etracc(char *, Char *, Char ***);
@@ -81,11 +93,40 @@ static void	etraci(char *, int, Char ***);
 int
 expr(Char ***vp)
 {
-    return (exp0(vp, 0));
+    Char **vpi, **vpc, *nblk[2], **blks[2], **nvp;
+    int i;
+    int len;
+    jmp_buf_t oldexit[2];
+
+    blks[0] = blks[1] = NULL;
+    cleanup_push(&oldexit[0], blkclean, blks);
+    len = blklen(*vp) + 1;
+    vpi = *vp;
+    vpc = blks[0] = xmalloc(len * sizeof **blks);
+    nblk[1] = NULL;
+    while (*vpi) {
+        nblk[0] = Strsave(*vpi++);
+        (void) blkcpy(vpc++, nblk);
+    }
+    blks[1] = blkcpy(xmalloc(len * sizeof **blks), vpc = blks[0]);
+    i = exp0(&vpc, 0);
+    *vp += --len - blklen(vpc);
+    len -= blklen(vpc);
+    vpi = blks[0];
+    cleanup_push(&oldexit[1], xfree, nvp = xmalloc((len + 1) * sizeof *nvp));
+    while (vpi != vpc) {
+        nblk[0] = *vpi++;
+        (void) blkcpy(nvp++, nblk);
+    }
+    nvp -= len;
+    xechoit(nvp);
+    cleanup_pop(&oldexit[1]);
+    cleanup_pop(&oldexit[0]);
+    return i;
 }
 
 int
-exp0(Char ***vp, bool ignore)
+exp0(Char ***vp, int ignore)
 {
     int p1 = exp1(vp, ignore);
 
@@ -106,7 +147,7 @@ exp0(Char ***vp, bool ignore)
 }
 
 static int
-exp1(Char ***vp, bool ignore)
+exp1(Char ***vp, int ignore)
 {
     int p1 = exp2_(vp, ignore);
 
@@ -127,7 +168,7 @@ exp1(Char ***vp, bool ignore)
 }
 
 static int
-exp2_(Char ***vp, bool ignore)
+exp2_(Char ***vp, int ignore)
 {
     int p1 = exp2a(vp, ignore);
 
@@ -148,7 +189,7 @@ exp2_(Char ***vp, bool ignore)
 }
 
 static int
-exp2a(Char ***vp, bool ignore)
+exp2a(Char ***vp, int ignore)
 {
     int p1 = exp2b(vp, ignore);
 
@@ -169,7 +210,7 @@ exp2a(Char ***vp, bool ignore)
 }
 
 static int
-exp2b(Char ***vp, bool ignore)
+exp2b(Char ***vp, int ignore)
 {
     int p1 = exp2c(vp, ignore);
 
@@ -190,7 +231,7 @@ exp2b(Char ***vp, bool ignore)
 }
 
 static int
-exp2c(Char ***vp, bool ignore)
+exp2c(Char ***vp, int ignore)
 {
     Char *p1 = exp3(vp, ignore);
     Char *p2;
@@ -236,7 +277,7 @@ exp2c(Char ***vp, bool ignore)
 }
 
 static Char *
-exp3(Char ***vp, bool ignore)
+exp3(Char ***vp, int ignore)
 {
     Char *p1, *p2;
     int i;
@@ -280,7 +321,7 @@ exp3(Char ***vp, bool ignore)
 }
 
 static Char *
-exp3a(Char ***vp, bool ignore)
+exp3a(Char ***vp, int ignore)
 {
     Char *p1, *p2, *op;
     int i;
@@ -308,7 +349,7 @@ exp3a(Char ***vp, bool ignore)
 }
 
 static Char *
-exp4(Char ***vp, bool ignore)
+exp4(Char ***vp, int ignore)
 {
     Char *p1, *p2;
     int i = 0;
@@ -343,7 +384,7 @@ exp4(Char ***vp, bool ignore)
 }
 
 static Char *
-exp5(Char ***vp, bool ignore)
+exp5(Char ***vp, int ignore)
 {
     Char *p1, *p2;
     int i = 0;
@@ -388,7 +429,7 @@ exp5(Char ***vp, bool ignore)
 }
 
 static Char *
-exp6(Char ***vp, bool ignore)
+exp6(Char ***vp, int ignore)
 {
     int     ccode, i = 0;
     Char *cp, *dp, *ep;
@@ -427,34 +468,22 @@ exp6(Char ***vp, bool ignore)
 	return (putn(ccode));
     }
     if (eq(**vp, STRLbrace)) {
-	Char **v;
-	struct command faket;
-	Char   *fakecom[2];
-
-	faket.t_dtyp = NODE_COMMAND;
-	faket.t_dflg = 0;
-	faket.t_dcar = faket.t_dcdr = faket.t_dspr = NULL;
-	faket.t_dcom = fakecom;
-	fakecom[0] = STRfakecom;
-	fakecom[1] = NULL;
-	(*vp)++;
-	v = *vp;
-	for (;;) {
-	    if (!**vp)
-		stderror(ERR_NAME | ERR_MISSING, '}');
-	    if (eq(*(*vp)++, STRRbrace))
-		break;
-	}
-	if (ignore & IGNORE)
-	    return (Strsave(STRNULL));
-	psavejob();
-	if (pfork(&faket, -1) == 0) {
-	    *--(*vp) = 0;
-	    evalav(v);
-	    exitstat();
-	}
-	pwait();
-	prestjob();
+        Char **v;
+ 
+        (*vp)++;
+        v = *vp;
+        for (;;) {
+            if (!**vp)
+                stderror(ERR_NAME | ERR_MISSING, '}');
+            if (eq(*(*vp)++, STRRbrace))
+                break;
+        }
+        if (ignore & G_IGNORE)
+            return (Strsave(STRNULL));
+        cp = *--(*vp);
+        **vp = NULL;
+        evalav(v);
+        *(*vp)++ = cp;
 #ifdef EDEBUG
 	etraci("exp6 {} status", egetn(value(STRstatus)), vp);
 #endif
@@ -462,6 +491,9 @@ exp6(Char ***vp, bool ignore)
     }
     if (isa(**vp, ANYOP))
 	return (Strsave(STRNULL));
+    for (cp = **vp; *cp; cp++)
+        if (cmap(*cp, _DOL | QUOTES))
+            return Tfix(cp, vp, ignore);
     cp = *(*vp)++;
     if (*cp == '-' && any("erwxfdzopls", cp[1])) {
 	struct stat stb;
@@ -587,7 +619,9 @@ evalav(Char **v)
     }
     hp->prev = wdp;
     alias(&paraml1);
-    t = syntax(paraml1.next, &paraml1, 0);
+    t = xcalloc(1, sizeof *t);
+    t->t_dtyp = NODE_PAREN;
+    t->t_dspr = syntax(paraml1.next, &paraml1, 0);
     if (seterr)
 	stderror(ERR_OLD);
     execute(t, -1, NULL, NULL);
@@ -667,3 +701,66 @@ etracc(char *str, Char *cp, Char ***vp)
     (void) fprintf(csherr, "\n");
 }
 #endif
+
+static Char *
+Tfix(Char *cp, Char ***vp, int ignore)
+{
+    Char *buf;
+    jmp_buf_t oldexit;
+
+    if (ignore & G_IGNORE) {
+        (*vp)++;
+        return Strsave(STRNULL);
+    }
+    cleanup_push(&oldexit, xfree, cp = Dfix1(**vp));
+    *(*vp)++ = Strsave(buf = globone(cp, G_ERROR));
+    cleanup_pop(&oldexit);
+    return buf;
+}
+
+static int
+blkcmp(Char **fb, Char **sb)
+{
+    if (blklen(fb) != blklen(sb))
+        return 1;
+    while (*fb == *sb++)
+        if (*fb++ == NULL)
+            return 0;
+    return 1;
+}
+
+static void
+blkclean(void *xblks)
+{
+    Char **(*blks)[2];
+    Char **fb;
+    Char **sb;
+
+    blks = xblks;
+    fb = (*blks)[0];
+    sb = (*blks)[1];
+    if (fb == NULL)
+        fb = xcalloc(1, sizeof *fb);
+    if (sb == NULL)
+        sb = xcalloc(1, sizeof *sb);
+    if (blkcmp(fb, sb)) {
+        Char **ofb, **osb;
+
+        for (ofb = fb, osb = sb; *fb && *sb; fb++, sb++) {
+            if (*fb != *sb)
+                xfree(*sb);
+            xfree(*fb);
+        }
+        while (*fb)
+            xfree(*fb++);
+        if (ofb != osb)
+            xfree(ofb);
+        while (*sb)
+            xfree(*sb++);
+        xfree(osb);
+        return;
+    }
+    if (fb != sb)
+        xfree(sb);
+    blkfree(fb);
+}
