@@ -1,4 +1,5 @@
-/* $NetBSD: str.c,v 1.16 2019/01/05 16:54:00 christos Exp $ */
+/*	$OpenBSD: str.c,v 1.15 2009/10/27 23:59:21 deraadt Exp $	*/
+/*	$NetBSD: str.c,v 1.6 1995/03/21 09:03:24 cgd Exp $	*/
 
 /*-
  * Copyright (c) 1991, 1993
@@ -29,22 +30,7 @@
  * SUCH DAMAGE.
  */
 
-#define __UNCONST(a)	((void *)(unsigned long)(const void *)(a))
-
-#ifdef __linux__
-#include <bsd/sys/cdefs.h>
-#else
-#include <sys/cdefs.h>
-#endif
-#ifndef lint
-#if 0
-static char sccsid[] = "@(#)str.c	8.1 (Berkeley) 5/31/93";
-#else
-__RCSID("$NetBSD: str.c,v 1.16 2019/01/05 16:54:00 christos Exp $");
-#endif
-#endif /* not lint */
-
-#define MALLOC_INCR 128
+#define MALLOC_INCR	128
 
 /*
  * tc.str.c: Short string package
@@ -52,31 +38,26 @@ __RCSID("$NetBSD: str.c,v 1.16 2019/01/05 16:54:00 christos Exp $");
  */
 
 #include <sys/types.h>
-
 #include <stdarg.h>
-#ifdef __linux__
-#include <bsd/vis.h>
-#else
 #include <vis.h>
-#endif
 
 #include "csh.h"
 #include "extern.h"
 
 #ifdef SHORT_STRINGS
 
-Char **
+Char  **
 blk2short(char **src)
 {
-    Char **dst, **sdst;
-    size_t n;
+    size_t     n;
+    Char **sdst, **dst;
 
     /*
      * Count
      */
     for (n = 0; src[n] != NULL; n++)
 	continue;
-    sdst = dst = xmalloc((size_t)((n + 1) * sizeof(*dst)));
+    sdst = dst = (Char **) xmalloc((size_t) ((n + 1) * sizeof(Char *)));
 
     for (; *src != NULL; src++)
 	*dst++ = SAVE(*src);
@@ -84,18 +65,18 @@ blk2short(char **src)
     return (sdst);
 }
 
-char **
-short2blk(Char *const *src)
+char  **
+short2blk(Char **src)
 {
-    char **dst, **sdst;
-    size_t n;
+    size_t     n;
+    char **sdst, **dst;
 
     /*
      * Count
      */
     for (n = 0; src[n] != NULL; n++)
 	continue;
-    sdst = dst = xmalloc((size_t)((n + 1) * sizeof(*dst)));
+    sdst = dst = (char **) xmalloc((size_t) ((n + 1) * sizeof(char *)));
 
     for (; *src != NULL; src++)
 	*dst++ = strsave(short2str(*src));
@@ -103,19 +84,19 @@ short2blk(Char *const *src)
     return (sdst);
 }
 
-Char *
-str2short(const char *src)
+Char   *
+str2short(char *src)
 {
     static Char *sdst;
-    Char *dst, *edst;
     static size_t dstsize = 0;
+    Char *dst, *edst;
 
     if (src == NULL)
 	return (NULL);
 
     if (sdst == (NULL)) {
 	dstsize = MALLOC_INCR;
-	sdst = xmalloc((size_t)dstsize * sizeof(*sdst));
+	sdst = (Char *) xmalloc((size_t) dstsize * sizeof(Char));
     }
 
     dst = sdst;
@@ -124,7 +105,8 @@ str2short(const char *src)
 	*dst++ = (Char) ((unsigned char) *src++);
 	if (dst == edst) {
 	    dstsize += MALLOC_INCR;
-	    sdst = xrealloc(sdst, (size_t)dstsize * sizeof(*sdst));
+	    sdst = (Char *) xrealloc((ptr_t) sdst,
+				     (size_t) dstsize * sizeof(Char));
 	    edst = &sdst[dstsize];
 	    dst = &edst[-MALLOC_INCR];
 	}
@@ -133,8 +115,8 @@ str2short(const char *src)
     return (sdst);
 }
 
-char *
-short2str(const Char *src)
+char   *
+short2str(Char *src)
 {
     static char *sdst = NULL;
     static size_t dstsize = 0;
@@ -145,7 +127,7 @@ short2str(const Char *src)
 
     if (sdst == NULL) {
 	dstsize = MALLOC_INCR;
-	sdst = xmalloc((size_t)dstsize * sizeof(*sdst));
+	sdst = (char *) xmalloc((size_t) dstsize * sizeof(char));
     }
     dst = sdst;
     edst = &dst[dstsize];
@@ -153,7 +135,8 @@ short2str(const Char *src)
 	*dst++ = (char) *src++;
 	if (dst == edst) {
 	    dstsize += MALLOC_INCR;
-	    sdst = xrealloc(sdst, (size_t)dstsize * sizeof(*sdst));
+	    sdst = (char *) xrealloc((ptr_t) sdst,
+				     (size_t) dstsize * sizeof(char));
 	    edst = &sdst[dstsize];
 	    dst = &edst[-MALLOC_INCR];
 	}
@@ -162,102 +145,87 @@ short2str(const Char *src)
     return (sdst);
 }
 
-Char *
-s_strcpy(Char *dst, const Char *src)
+size_t
+s_strlcpy(Char *dst, const Char *src, size_t siz)
 {
-    Char *sdst;
+        Char *d = dst;
+        const Char *s = src;
+        size_t n = siz;
 
-    sdst = dst;
-    while ((*dst++ = *src++) != '\0')
-	continue;
-    return (sdst);
+        /* Copy as many bytes as will fit */
+        if (n != 0 && --n != 0) {
+                do {
+                        if ((*d++ = *s++) == 0)
+                                break;
+                } while (--n != 0);
+        }
+
+        /* Not enough room in dst, add NUL and traverse rest of src */
+        if (n == 0) {
+                if (siz != 0)
+                        *d = '\0';              /* NUL-terminate dst */
+                while (*s++)
+                        ;
+        }
+
+        return(s - src - 1);    /* count does not include NUL */
 }
 
-Char *
-s_strncpy(Char *dst, const Char *src, size_t n)
+size_t
+s_strlcat(Char *dst, const Char *src, size_t siz)
 {
-    Char *sdst;
+        Char *d = dst;
+        const Char *s = src;
+        size_t n = siz;
+        size_t dlen;
 
-    if (n == 0)
-	return(dst);
+        /* Find the end of dst and adjust bytes left but don't go past end */
+        while (n-- != 0 && *d != '\0')
+                d++;
+        dlen = d - dst;
+        n = siz - dlen;
 
-    sdst = dst;
-    do
-	if ((*dst++ = *src++) == '\0') {
-	    while (--n != 0)
-		*dst++ = '\0';
-	    return(sdst);
-	}
-    while (--n != 0);
-    return (sdst);
+        if (n == 0)
+                return(dlen + s_strlen((Char *)s));
+        while (*s != '\0') {
+                if (n != 1) {
+                        *d++ = *s;
+                        n--;
+                }
+                s++;
+        }
+        *d = '\0';
+
+        return(dlen + (s - src));       /* count does not include NUL */
 }
 
-Char *
-s_strcat(Char *dst, const Char *src)
-{
-    short *sdst;
-
-    sdst = dst;
-    while (*dst++)
-	continue;
-    --dst;
-    while ((*dst++ = *src++) != '\0')
-	continue;
-    return (sdst);
-}
-
-#ifdef NOTUSED
-Char *
-s_strncat(Char *dst, Char *src, size_t n)
-{
-    Char *sdst;
-
-    if (n == 0)
-	return (dst);
-
-    sdst = dst;
-
-    while (*dst++)
-	continue;
-    --dst;
-
-    do
-	if ((*dst++ = *src++) == '\0')
-	    return(sdst);
-    while (--n != 0)
-	continue;
-
-    *dst = '\0';
-    return (sdst);
-}
-
-#endif
-
-Char *
-s_strchr(const Char *str, int ch)
+Char   *
+s_strchr(Char *str, int ch)
 {
     do
 	if (*str == ch)
-	    return __UNCONST(str);
-    while (*str++);
+	    return (str);
+    while (*str++)
+	;
     return (NULL);
 }
 
-Char *
-s_strrchr(const Char *str, int ch)
+Char   *
+s_strrchr(Char *str, int ch)
 {
-    const Char *rstr;
+    Char *rstr;
 
     rstr = NULL;
     do
 	if (*str == ch)
 	    rstr = str;
-    while (*str++);
-    return __UNCONST(rstr);
+    while (*str++)
+	;
+    return (rstr);
 }
 
 size_t
-s_strlen(const Char *str)
+s_strlen(Char *str)
 {
     size_t n;
 
@@ -267,7 +235,7 @@ s_strlen(const Char *str)
 }
 
 int
-s_strcmp(const Char *str1, const Char *str2)
+s_strcmp(Char *str1, Char *str2)
 {
     for (; *str1 && *str1 == *str2; str1++, str2++)
 	continue;
@@ -287,7 +255,7 @@ s_strcmp(const Char *str1, const Char *str2)
 }
 
 int
-s_strncmp(const Char *str1, const Char *str2, size_t n)
+s_strncmp(Char *str1, Char *str2, size_t n)
 {
     if (n == 0)
 	return (0);
@@ -304,35 +272,36 @@ s_strncmp(const Char *str1, const Char *str2, size_t n)
 		return (1);
 	    else
 		return (*str1 - *str2);
+	    break;
 	}
-        if (*str1 == '\0')
+	if (*str1 == '\0')
 	    return(0);
 	str1++, str2++;
     } while (--n != 0);
     return(0);
 }
 
-Char *
-s_strsave(const Char *s)
+Char   *
+s_strsave(Char *s)
 {
-    const Char *p;
-    Char *n;
+    Char   *n;
+    Char *p;
 
     if (s == 0)
 	s = STRNULL;
     for (p = s; *p++;)
 	continue;
-    p = n = xmalloc((size_t)(p - s) * sizeof(*n));
-    while ((*n++ = *s++) != '\0')
+    n = p = (Char *) xmalloc((size_t) ((p - s) * sizeof(Char)));
+    while ((*p++ = *s++) != '\0')
 	continue;
-    return __UNCONST(p);
+    return (n);
 }
 
-Char *
-s_strspl(const Char *cp, const Char *dp)
+Char   *
+s_strspl(Char *cp, Char *dp)
 {
-    Char *ep, *d;
-    const Char *p, *q;
+    Char   *ep;
+    Char *p, *q;
 
     if (!cp)
 	cp = STRNULL;
@@ -342,42 +311,43 @@ s_strspl(const Char *cp, const Char *dp)
 	continue;
     for (q = dp; *q++;)
 	continue;
-    ep = xmalloc((size_t)((p - cp) + (q - dp) - 1) * sizeof(*ep));
-    for (d = ep, q = cp; (*d++ = *q++) != '\0';)
+    ep = (Char *) xmalloc((size_t)
+			  (((p - cp) + (q - dp) - 1) * sizeof(Char)));
+    for (p = ep, q = cp; (*p++ = *q++) != '\0';)
 	continue;
-    for (d--, q = dp; (*d++ = *q++) != '\0';)
+    for (p--, q = dp; (*p++ = *q++) != '\0';)
 	continue;
     return (ep);
 }
 
-Char *
-s_strend(const Char *cp)
+Char   *
+s_strend(Char *cp)
 {
     if (!cp)
-	return __UNCONST(cp);
+	return (cp);
     while (*cp)
 	cp++;
-    return __UNCONST(cp);
+    return (cp);
 }
 
-Char *
-s_strstr(const Char *s, const Char *t)
+Char   *
+s_strstr(Char *s, Char *t)
 {
     do {
-	const Char *ss = s;
-	const Char *tt = t;
+	Char *ss = s;
+	Char *tt = t;
 
 	do
 	    if (*tt == '\0')
-		return __UNCONST(s);
+		return (s);
 	while (*ss++ == *tt++);
     } while (*s++ != '\0');
     return (NULL);
 }
 #endif				/* SHORT_STRINGS */
 
-char *
-short2qstr(const Char *src)
+char   *
+short2qstr(Char *src)
 {
     static char *sdst = NULL;
     static size_t dstsize = 0;
@@ -388,17 +358,17 @@ short2qstr(const Char *src)
 
     if (sdst == NULL) {
 	dstsize = MALLOC_INCR;
-	sdst = xmalloc((size_t)dstsize * sizeof(*sdst));
+	sdst = (char *) xmalloc((size_t) dstsize * sizeof(char));
     }
     dst = sdst;
     edst = &dst[dstsize];
     while (*src) {
-
 	if (*src & QUOTE) {
 	    *dst++ = '\\';
 	    if (dst == edst) {
 		dstsize += MALLOC_INCR;
-		sdst = xrealloc(sdst, (size_t)dstsize * sizeof(*sdst));
+		sdst = (char *) xrealloc((ptr_t) sdst,
+					 (size_t) dstsize * sizeof(char));
 		edst = &sdst[dstsize];
 		dst = &edst[-MALLOC_INCR];
 	    }
@@ -406,7 +376,8 @@ short2qstr(const Char *src)
 	*dst++ = (char) *src++;
 	if (dst == edst) {
 	    dstsize += MALLOC_INCR;
-	    sdst = xrealloc(sdst, (size_t)dstsize * sizeof(*sdst));
+	    sdst = (char *) xrealloc((ptr_t) sdst,
+				     (size_t) dstsize * sizeof(char));
 	    edst = &sdst[dstsize];
 	    dst = &edst[-MALLOC_INCR];
 	}
@@ -419,29 +390,30 @@ short2qstr(const Char *src)
  * XXX: Should we worry about QUOTE'd chars?
  */
 char *
-vis_str(const Char *cp)
+vis_str(Char *cp)
 {
     static char *sdst = NULL;
     static size_t dstsize = 0;
-    const Char *dp;
     size_t n;
+    Char *dp;
 
     if (cp == NULL)
 	return (NULL);
-    
+
     for (dp = cp; *dp++;)
 	continue;
-    n = ((size_t)(dp - cp) << 2) + 1; /* 4 times + NULL */
+    n = ((dp - cp) << 2) + 1; /* 4 times + NUL */
     if (dstsize < n) {
-	sdst = (dstsize ? 
-	    xrealloc(sdst, (size_t)n * sizeof(*sdst)) :
-	    xmalloc((size_t)n * sizeof(*sdst)));
+	sdst = (char *) (dstsize ?
+			    xrealloc(sdst, (size_t) n * sizeof(char)) :
+			    xmalloc((size_t) n * sizeof(char)));
 	dstsize = n;
     }
-    /* 
+    /*
      * XXX: When we are in AsciiOnly we want all characters >= 0200 to
      * be encoded, but currently there is no way in vis to do that.
      */
-    (void)strvis(sdst, short2str(cp), VIS_NOSLASH);
+    (void) strnvis(sdst, short2str(cp), dstsize, VIS_NOSLASH);
     return (sdst);
 }
+

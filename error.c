@@ -1,4 +1,5 @@
-/* $NetBSD: err.c,v 1.25 2022/04/08 10:17:52 andvar Exp $ */
+/*	$OpenBSD: error.c,v 1.10 2009/11/11 16:15:06 deraadt Exp $	*/
+/*	$NetBSD: err.c,v 1.6 1995/03/21 09:02:47 cgd Exp $	*/
 
 /*-
  * Copyright (c) 1980, 1991, 1993
@@ -29,36 +30,22 @@
  * SUCH DAMAGE.
  */
 
-#ifdef __linux__
-#include <bsd/sys/cdefs.h>
-#else
-#include <sys/cdefs.h>
-#endif
-#ifndef lint
-#if 0
-static char sccsid[] = "@(#)err.c	8.1 (Berkeley) 5/31/93";
-#else
-__RCSID("$NetBSD: err.c,v 1.25 2022/04/08 10:17:52 andvar Exp $");
-#endif
-#endif /* not lint */
-
 #include <sys/types.h>
-
-#include <stdarg.h>
 #include <stdlib.h>
 #include <unistd.h>
+#include <stdarg.h>
 
 #include "csh.h"
 #include "extern.h"
 
-char *seterr = NULL;	/* Holds last error if there was one */
+char   *seterr = NULL;	/* Holds last error if there was one */
 
-#define ERR_FLAGS	((int)0xf0000000)
+#define ERR_FLAGS	0xf0000000
 #define ERR_NAME	0x10000000
 #define ERR_SILENT	0x20000000
 #define ERR_OLD		0x40000000
 
-static const char *errorlist[] =
+static char *errorlist[] =
 {
 #define ERR_SYNTAX	0
     "Syntax Error",
@@ -175,7 +162,7 @@ static const char *errorlist[] =
 #define ERR_STRING	56
     "%s",
 #define ERR_JOBS	57
-    "usage: jobs [ -lZ ]",
+    "usage: jobs [-l]",
 #define ERR_JOBARGS	58
     "Arguments should be jobs or process id's",
 #define ERR_JOBCUR	59
@@ -199,7 +186,7 @@ static const char *errorlist[] =
 #define ERR_BADDIR	68
     "Bad directory",
 #define ERR_DIRUS	69
-    "usage: %s [-lvn]%s",
+    "usage: %s [-lnv]%s",
 #define ERR_HFLAG	70
     "No operand for -h flag",
 #define ERR_NOTLOGIN	71
@@ -217,7 +204,7 @@ static const char *errorlist[] =
 #define ERR_NOHOME	77
     "No $home variable set",
 #define ERR_HISTUS	78
-    "usage: history [-rh] [# number of events]",
+    "usage: history [-hr] [n]",
 #define ERR_SPDOLLT	79
     "$, ! or < not allowed with $# or $?",
 #define ERR_NEWLINE	80
@@ -274,17 +261,13 @@ static const char *errorlist[] =
     "Alias loop",
 #define ERR_HISTLOOP	106
     "!# History loop",
-#define ERR_ARCH        107
+#define ERR_ARCH	107
     "%s: %s. Wrong Architecture",
 #define ERR_FILEINQ	108
     "Malformed file inquiry",
 #define ERR_SELOVFL	109
     "Selector overflow",
-#define ERR_FNBEGIN	110
-    "Function name must begin with a letter",
-#define ERR_FNALNUM	111
-    "Function name must contain alphanumeric characters",
-#define ERR_INVALID	112
+#define ERR_INVALID	110
     "Invalid Error"
 };
 
@@ -297,13 +280,13 @@ void
 seterror(int id, ...)
 {
     if (seterr == 0) {
-	char berr[BUFSIZE];
+	char    berr[BUFSIZ];
 	va_list va;
 
 	va_start(va, id);
-	if (id < 0 || id >= (int)(sizeof(errorlist) / sizeof(errorlist[0])) - 1)
+	if (id < 0 || id >= sizeof(errorlist) / sizeof(errorlist[0]))
 	    id = ERR_INVALID;
-	(void)vsnprintf(berr, sizeof(berr), errorlist[id], va);
+	vsnprintf(berr, sizeof(berr), errorlist[id], va);
 	va_end(va);
 
 	seterr = strsave(berr);
@@ -316,7 +299,7 @@ seterror(int id, ...)
  * Special ids:
  *	ERR_SILENT: Print nothing.
  *	ERR_OLD: Print the previously set error if one was there.
- *	         otherwise return.
+ *		 otherwise return.
  *	ERR_NAME: If this bit is set, print the name of the function
  *		  in bname
  *
@@ -333,39 +316,38 @@ stderror(int id, ...)
 {
     va_list va;
     Char **v;
-    int flags;
+    int     flags = id & ERR_FLAGS;
 
-    flags = id & ERR_FLAGS;
     id &= ~ERR_FLAGS;
 
     if ((flags & ERR_OLD) && seterr == NULL)
-	abort();
+	return;
 
-    if (id < 0 || id > (int)(sizeof(errorlist) / sizeof(errorlist[0])))
+    if (id < 0 || id >= sizeof(errorlist) / sizeof(errorlist[0]))
 	id = ERR_INVALID;
 
-    (void)fflush(cshout);
-    (void)fflush(csherr);
+    (void) fflush(cshout);
+    (void) fflush(csherr);
     haderr = 1;			/* Now to diagnostic output */
     timflg = 0;			/* This isn't otherwise reset */
 
 
     if (!(flags & ERR_SILENT)) {
 	if (flags & ERR_NAME)
-	    (void)fprintf(csherr, "%s: ", bname);
+	    (void) fprintf(csherr, "%s: ", bname);
 	if ((flags & ERR_OLD))
 	    /* Old error. */
-	    (void)fprintf(csherr, "%s.\n", seterr);
+	    (void) fprintf(csherr, "%s.\n", seterr);
 	else {
 	    va_start(va, id);
-	    (void)vfprintf(csherr, errorlist[id], va);
+	    (void) vfprintf(csherr, errorlist[id], va);
 	    va_end(va);
-	    (void)fprintf(csherr, ".\n");
+	    (void) fprintf(csherr, ".\n");
 	}
     }
 
     if (seterr) {
-	xfree(seterr);
+	xfree((ptr_t) seterr);
 	seterr = NULL;
     }
 
@@ -374,13 +356,13 @@ stderror(int id, ...)
     if ((v = gargv) != NULL)
 	gargv = 0, blkfree(v);
 
-    (void)fflush(cshout);
-    (void)fflush(csherr);
+    (void) fflush(cshout);
+    (void) fflush(csherr);
     didfds = 0;			/* Forget about 0,1,2 */
     /*
      * Go away if -e or we are a child shell
      */
-    if (exiterr || child)
+    if (!exitset || exiterr || child)
 	xexit(1);
 
     /*
@@ -391,6 +373,6 @@ stderror(int id, ...)
 
     set(STRstatus, Strsave(STR1));
     if (tpgrp > 0)
-	(void)tcsetpgrp(FSHTTY, tpgrp);
+	(void) tcsetpgrp(FSHTTY, tpgrp);
     reset();			/* Unwind */
 }

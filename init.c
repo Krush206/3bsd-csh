@@ -1,4 +1,5 @@
-/* $NetBSD: init.c,v 1.12 2021/09/11 20:55:03 christos Exp $ */
+/*	$OpenBSD: init.c,v 1.7 2009/10/27 23:59:21 deraadt Exp $	*/
+/*	$NetBSD: init.c,v 1.6 1995/03/21 09:03:05 cgd Exp $	*/
 
 /*-
  * Copyright (c) 1980, 1991, 1993
@@ -29,19 +30,6 @@
  * SUCH DAMAGE.
  */
 
-#ifdef __linux__
-#include <bsd/sys/cdefs.h>
-#else
-#include <sys/cdefs.h>
-#endif
-#ifndef lint
-#if 0
-static char sccsid[] = "@(#)init.c	8.1 (Berkeley) 5/31/93";
-#else
-__RCSID("$NetBSD: init.c,v 1.12 2021/09/11 20:55:03 christos Exp $");
-#endif
-#endif /* not lint */
-
 #include <stdarg.h>
 
 #include "csh.h"
@@ -53,7 +41,7 @@ struct biltins bfunc[] =
 {
     { "@", 		dolet, 		0, INF	},
     { "alias", 		doalias, 	0, INF	},
-    { "alloc",		showall,	0, 0	},
+    { "alloc", 		showall, 	0, 1	},
     { "bg", 		dobg, 		0, INF	},
     { "break", 		dobreak, 	0, 0	},
     { "breaksw", 	doswbrk, 	0, 0	},
@@ -73,13 +61,12 @@ struct biltins bfunc[] =
     { "exit", 		doexit, 	0, INF	},
     { "fg", 		dofg, 		0, INF	},
     { "foreach", 	doforeach, 	3, INF	},
-    { "function",	dofunction,	0, 1	},
     { "glob", 		doglob, 	0, INF	},
     { "goto", 		dogoto, 	1, 1	},
     { "hashstat", 	hashstat, 	0, 0	},
     { "history", 	dohist, 	0, 2	},
     { "if", 		doif, 		1, INF	},
-    { "jobs", 		dojobs, 	0, 2	},
+    { "jobs", 		dojobs, 	0, 1	},
     { "kill", 		dokill, 	1, INF	},
     { "limit", 		dolimit, 	0, 3	},
     { "linedit", 	doecho, 	0, INF	},
@@ -93,7 +80,6 @@ struct biltins bfunc[] =
     { "pushd", 		dopushd, 	0, INF	},
     { "rehash", 	dohash, 	0, 0	},
     { "repeat", 	dorepeat, 	2, INF	},
-    { "return",		dozip,		0, 0	},
     { "set", 		doset, 		0, INF	},
     { "setenv", 	dosetenv, 	0, 2	},
     { "shift", 		shift, 		0, 1	},
@@ -112,7 +98,7 @@ struct biltins bfunc[] =
     { "which",		dowhich, 	1, INF	},
     { "while", 		dowhile, 	1, INF	}
 };
-int nbfunc = sizeof(bfunc) / sizeof(*bfunc);
+int     nbfunc = sizeof bfunc / sizeof *bfunc;
 
 struct srch srchn[] =
 {
@@ -130,9 +116,9 @@ struct srch srchn[] =
     { "goto", 		T_GOTO		},
     { "if", 		T_IF		},
     { "label", 		T_LABEL		},
-    { "return",		T_RETURN	},
     { "set", 		T_SET		},
     { "switch", 	T_SWITCH	},
     { "while", 		T_WHILE		}
 };
-int nsrchn = sizeof(srchn) / sizeof(*srchn);
+int     nsrchn = sizeof srchn / sizeof *srchn;
+

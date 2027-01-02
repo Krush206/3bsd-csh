@@ -1,4 +1,5 @@
-/* $NetBSD: dol.c,v 1.31 2019/01/05 16:54:00 christos Exp $ */
+/*	$OpenBSD: dol.c,v 1.17 2010/08/12 02:00:27 kevlo Exp $	*/
+/*	$NetBSD: dol.c,v 1.8 1995/09/27 00:38:38 jtc Exp $	*/
 
 /*-
  * Copyright (c) 1980, 1991, 1993
@@ -29,29 +30,13 @@
  * SUCH DAMAGE.
  */
 
-#ifdef __linux__
-#include <bsd/sys/cdefs.h>
-#else
-#include <sys/cdefs.h>
-#endif
-#ifndef lint
-#if 0
-static char sccsid[] = "@(#)dol.c	8.1 (Berkeley) 5/31/93";
-#else
-__RCSID("$NetBSD: dol.c,v 1.31 2019/01/05 16:54:00 christos Exp $");
-#endif
-#endif /* not lint */
-
 #include <sys/types.h>
-
-#include <errno.h>
 #include <fcntl.h>
-#include <stdarg.h>
-#include <stddef.h>
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-#include <time.h>
+#include <stdarg.h>
 
 #include "csh.h"
 #include "extern.h"
@@ -68,9 +53,11 @@ __RCSID("$NetBSD: dol.c,v 1.31 2019/01/05 16:54:00 christos Exp $");
 static int Dpeekc, Dpeekrd;	/* Peeks for DgetC and Dreadc */
 static Char *Dcp, **Dvp;	/* Input vector for Dreadc */
 
-#define	DEOF -1
-#define	unDgetC(c) Dpeekc = c
-#define QUOTES (_QF|_QB|_ESC)	/* \ ' " ` */
+#define	DEOF	-1
+
+#define	unDgetC(c)	Dpeekc = c
+
+#define QUOTES		(_QF|_QB|_ESC)	/* \ ' " ` */
 
 /*
  * The following variables give the information about the current
@@ -78,27 +65,27 @@ static Char *Dcp, **Dvp;	/* Input vector for Dreadc */
  * words within this expansion, the count of remaining words, and the
  * information about any : modifier which is being applied.
  */
-#define MAXWLEN (BUFSIZE - 4)
+#define MAXWLEN (BUFSIZ - 4)
 #define MAXMOD MAXWLEN		/* This cannot overflow	*/
-static Char dolmod[MAXMOD];	/* : modifier character */
 static Char *dolp;		/* Remaining chars from this word */
 static Char **dolnxt;		/* Further words */
 static int dolcnt;		/* Count of further words */
+static Char dolmod[MAXMOD];	/* : modifier character */
 static int dolnmod;		/* Number of modifiers */
 static int dolmcnt;		/* :gx -> 10000, else 1 */
 static int dolwcnt;		/* :wx -> 10000, else 1 */
 
-static void Dfix2(Char **);
-static Char *Dpack(Char *, Char *);
-static int Dword(void);
-__dead2 static void dolerror(Char *);
-static int DgetC(int);
-static void Dgetdol(void);
-static void fixDolMod(void);
-static void setDolp(Char *);
-static void unDredc(int);
-static int Dredc(void);
-static void Dtestq(int);
+static void	 Dfix2(Char **);
+static Char	*Dpack(Char *, Char *);
+static int	 Dword(void);
+static void	 dolerror(Char *);
+static int	 DgetC(int);
+static void	 Dgetdol(void);
+static void	 fixDolMod(void);
+static void	 setDolp(Char *);
+static void	 unDredc(int);
+static int	 Dredc(void);
+static void	 Dtestq(int);
 
 
 /*
@@ -108,7 +95,8 @@ static void Dtestq(int);
 void
 Dfix(struct command *t)
 {
-    Char *p, **pp;
+    Char **pp;
+    Char *p;
 
     if (noexec)
 	return;
@@ -128,10 +116,10 @@ Dfix(struct command *t)
 /*
  * $ substitute one word, for i/o redirection
  */
-Char *
+Char   *
 Dfix1(Char *cp)
 {
-    Char *Dv[2];
+    Char   *Dv[2];
 
     if (noexec)
 	return (0);
@@ -171,9 +159,8 @@ static Char *
 Dpack(Char *wbuf, Char *wp)
 {
     int c;
-    ptrdiff_t i;
-    
-    i = MAXWLEN - (wp - wbuf);
+    int i = MAXWLEN - (wp - wbuf);
+
     for (;;) {
 	c = DgetC(DODOL);
 	if (c == '\\') {
@@ -205,7 +192,7 @@ Dpack(Char *wbuf, Char *wp)
 	}
 	if (--i <= 0)
 	    stderror(ERR_WTOOLONG);
-	*wp++ = (Char)c;
+	*wp++ = c;
     }
 }
 
@@ -218,38 +205,38 @@ Dpack(Char *wbuf, Char *wp)
 static int
 Dword(void)
 {
-    Char wbuf[BUFSIZE], *wp;
     int c, c1;
-    ptrdiff_t i;
-    int dolflg, done, sofar;
-    
-    done = 0;
-    i = MAXWLEN;
-    sofar = 0;
-    wp = wbuf;
+    Char    wbuf[BUFSIZ];
+    Char *wp = wbuf;
+    int i = MAXWLEN;
+    bool dolflg;
+    bool    sofar = 0, done = 0;
 
     while (!done) {
 	done = 1;
 	c = DgetC(DODOL);
 	switch (c) {
+
 	case DEOF:
 	    if (sofar == 0)
 		return (0);
 	    /* finish this word and catch the code above the next time */
 	    unDredc(c);
-	    /* FALLTHROUGH */
+	    /* fall into ... */
+
 	case '\n':
 	    *wp = 0;
 	    Gcat(STRNULL, wbuf);
 	    return (1);
+
 	case ' ':
 	case '\t':
 	    done = 0;
 	    break;
+
 	case '`':
 	    /* We preserve ` quotations which are done yet later */
-	    *wp++ = (Char)c, --i;
-	    /* FALLTHROUGH */
+	    *wp++ = c, --i;
 	case '\'':
 	case '"':
 	    /*
@@ -269,21 +256,25 @@ Dword(void)
 		if (--i <= 0)
 		    stderror(ERR_WTOOLONG);
 		switch (c1) {
+
 		case '"':
 		    /*
 		     * Leave any `s alone for later. Other chars are all
 		     * quoted, thus `...` can tell it was within "...".
 		     */
-		    *wp++ = (Char)(c == '`' ? '`' : (c | QUOTE));
+		    *wp++ = c == '`' ? '`' : c | QUOTE;
 		    break;
+
 		case '\'':
 		    /* Prevent all further interpretation */
-		    *wp++ = (Char)(c | QUOTE);
+		    *wp++ = c | QUOTE;
 		    break;
+
 		case '`':
 		    /* Leave all text alone for later */
-		    *wp++ = (Char)c;
+		    *wp++ = c;
 		    break;
+
 		default:
 		    break;
 		}
@@ -298,6 +289,7 @@ Dword(void)
 		done = 0;
 	    }
 	    break;
+
 	case '\\':
 	    c = DgetC(0);	/* No $ subst! */
 	    if (c == '\n' || c == DEOF) {
@@ -306,6 +298,7 @@ Dword(void)
 	    }
 	    c |= QUOTE;
 	    break;
+
 	default:
 	    break;
 	}
@@ -334,6 +327,7 @@ static int
 DgetC(int flag)
 {
     int c;
+
 top:
     if ((c = Dpeekc) != '\0') {
 	Dpeekc = 0;
@@ -381,7 +375,6 @@ dolerror(Char *s)
 {
     setname(vis_str(s));
     stderror(ERR_NAME | ERR_RANGE);
-    /* NOTREACHED */
 }
 
 /*
@@ -391,21 +384,15 @@ dolerror(Char *s)
 static void
 Dgetdol(void)
 {
-    static Char *dolbang = NULL;
-    Char name[4*MAXVARLEN+1];
-    Char wbuf[BUFSIZE];
-    struct varent *vp;
     Char *np;
-    int c, lwb, sc, subscr, upb;
-    int dimen, bitset;
-    char tnp;
-    
-    bitset = 0;
-    dimen = 0;
-    lwb = 1;
-    upb = 0;
-    subscr = 0;
-    vp = NULL;
+    struct varent *vp = NULL;
+    Char    name[4 * MAXVARLEN + 1];
+    int     c, sc;
+    int     subscr = 0, lwb = 1, upb = 0;
+    bool    dimen = 0, bitset = 0;
+    char    tnp;
+    Char    wbuf[BUFSIZ];
+    static Char *dolbang = NULL;
 
     dolnmod = dolmcnt = dolwcnt = 0;
     c = sc = DgetC(0);
@@ -416,38 +403,31 @@ Dgetdol(void)
     else if (c == '?')
 	bitset++, c = DgetC(0);	/* $? tests existence */
     switch (c) {
-	static Char peekc;
+
     case '!':
 	if (dimen || bitset)
 	    stderror(ERR_SYNTAX);
 	if (backpid != 0) {
-	    if (dolbang) 
-		xfree(dolbang);
+	    if (dolbang)
+		xfree((ptr_t) dolbang);
 	    setDolp(dolbang = putn(backpid));
 	}
 	goto eatbrac;
+
     case '$':
 	if (dimen || bitset)
 	    stderror(ERR_SYNTAX);
 	setDolp(doldol);
 	goto eatbrac;
+
     case '<' | QUOTE:
-	if (bitset) {
-	    if (isatty(OLDSTD) || peekc)
-		setDolp(STR1);
-	    else if (read(OLDSTD, &c, 1) > 0) {
-		peekc = c;
-		setDolp(STR1);
-	    }
-	    else
-		setDolp(STR0);
-	    goto eatbrac;
-	}
+	if (bitset)
+	    stderror(ERR_NOTALLOWED, "$?<");
 	if (dimen)
 	    stderror(ERR_NOTALLOWED, "$?#");
 	for (np = wbuf; read(OLDSTD, &tnp, 1) == 1; np++) {
-	    *np = (unsigned char)tnp;
-	    if (np >= &wbuf[BUFSIZE - 1])
+	    *np = (unsigned char) tnp;
+	    if (np >= &wbuf[BUFSIZ - 1])
 		stderror(ERR_LTOOLONG);
 	    if (tnp == '\n')
 		break;
@@ -462,23 +442,21 @@ Dgetdol(void)
 	 */
 	dolmod[dolnmod++] = 'q';
 	dolmcnt = 10000;
-	if (peekc) {
-	    c = peekc;
-	    peekc = 0;
-	    if (c != ('\n' | QUOTE))
-		unDgetC(c);
-	}
 	setDolp(wbuf);
 	goto eatbrac;
+
     case DEOF:
     case '\n':
 	stderror(ERR_SYNTAX);
 	/* NOTREACHED */
+	break;
+
     case '*':
-	(void) Strcpy(name, STRargv);
+	(void) Strlcpy(name, STRargv, sizeof name/sizeof(Char));
 	vp = adrof(STRargv);
 	subscr = -1;		/* Prevent eating [...] */
 	break;
+
     default:
 	np = name;
 	if (Isdigit(c)) {
@@ -515,7 +493,7 @@ Dgetdol(void)
 	if (!alnum(c))
 	    stderror(ERR_VARALNUM);
 	for (;;) {
-	    *np++ = (Char)c;
+	    *np++ = c;
 	    c = DgetC(0);
 	    if (!alnum(c))
 		break;
@@ -538,6 +516,7 @@ Dgetdol(void)
 	    goto eatbrac;
 	}
 	udvar(name);
+	/* NOTREACHED */
     }
     c = DgetC(0);
     upb = blklen(vp->vec);
@@ -551,7 +530,7 @@ Dgetdol(void)
 		stderror(ERR_INCBR);
 	    if (np >= &name[sizeof(name) / sizeof(Char) - 2])
 		stderror(ERR_VARTOOLONG);
-	    *np++ = (Char)c;
+	    *np++ = c;
 	}
 	*np = 0, np = name;
 	if (dolp || dolcnt)	/* $ exp must end before ] */
@@ -616,7 +595,7 @@ Dgetdol(void)
 	Char   *cp = putn(upb - lwb + 1);
 
 	addla(cp);
-	xfree(cp);
+	xfree((ptr_t) cp);
     }
     else {
 eatmod:
@@ -648,28 +627,28 @@ fixDolMod(void)
 		    dolwcnt = 10000;
 		c = DgetC(0);
 	    }
-	    if ((c == 'g' && dolmcnt != 10000) || 
+	    if ((c == 'g' && dolmcnt != 10000) ||
 		(c == 'a' && dolwcnt != 10000)) {
 		if (c == 'g')
 		    dolmcnt = 10000;
 		else
 		    dolwcnt = 10000;
-		c = DgetC(0); 
+		c = DgetC(0);
 	    }
 
 	    if (c == 's') {	/* [eichin:19910926.0755EST] */
 		int delimcnt = 2;
 		int delim = DgetC(0);
-		dolmod[dolnmod++] = (Char)c;
-		dolmod[dolnmod++] = (Char)delim;
-		
+		dolmod[dolnmod++] = c;
+		dolmod[dolnmod++] = delim;
+
 		if (!delim || letter(delim)
 		    || Isdigit(delim) || any(" \t\n", delim)) {
 		    seterror(ERR_BADSUBST);
 		    break;
-		}	
+		}
 		while ((c = DgetC(0)) != (-1)) {
-		    dolmod[dolnmod++] = (Char)c;
+		    dolmod[dolnmod++] = c;
 		    if(c == delim) delimcnt--;
 		    if(!delimcnt) break;
 		}
@@ -681,7 +660,7 @@ fixDolMod(void)
 	    }
 	    if (!any("htrqxes", c))
 		stderror(ERR_BADMOD, c);
-	    dolmod[dolnmod++] = (Char)c;
+	    dolmod[dolnmod++] = c;
 	    if (c == 'q')
 		dolmcnt = 10000;
 	}
@@ -710,7 +689,7 @@ setDolp(Char *cp)
 	    Char *lhsub, *rhsub, *np;
 	    size_t lhlen = 0, rhlen = 0;
 	    int didmod = 0;
-		
+
 	    delim = dolmod[++i];
 	    if (!delim || letter(delim)
 		|| Isdigit(delim) || any(" \t\n", delim)) {
@@ -731,14 +710,15 @@ setDolp(Char *cp)
 	    do {
 		dp = Strstr(cp, lhsub);
 		if (dp) {
-		    np = xmalloc(
-		        (size_t)((Strlen(cp) + 1 - lhlen + rhlen) *
-		        sizeof(*np)));
-		    (void)Strncpy(np, cp, (size_t)(dp - cp));
-		    (void)Strcpy(np + (dp - cp), rhsub);
-		    (void)Strcpy(np + (dp - cp) + rhlen, dp + lhlen);
+		    size_t len = Strlen(cp) + 1 - lhlen + rhlen;
 
-		    xfree(cp);
+		    np = (Char *) xmalloc(len * sizeof(Char));
+		    *dp = 0;
+		    (void) Strlcpy(np, cp, len);
+		    (void) Strlcat(np, rhsub, len);
+		    (void) Strlcat(np, dp + lhlen, len);
+
+		    xfree((ptr_t) cp);
 		    dp = cp = np;
 		    didmod = 1;
 		} else {
@@ -750,24 +730,24 @@ setDolp(Char *cp)
 	    /*
 	     * restore dolmod for additional words
 	     */
-	    dolmod[i] = rhsub[-1] = (Char)delim;
+	    dolmod[i] = rhsub[-1] = delim;
 	    if (didmod)
 		dolmcnt--;
 	    else
 		break;
-        } else {
+	} else {
 	    int didmod = 0;
 
 	    do {
 		if ((dp = domod(cp, dolmod[i]))) {
 		    didmod = 1;
 		    if (Strcmp(cp, dp) == 0) {
-			xfree(cp);
+			xfree((ptr_t) cp);
 			cp = dp;
 			break;
 		    }
 		    else {
-			xfree(cp);
+			xfree((ptr_t) cp);
 			cp = dp;
 		    }
 		}
@@ -785,12 +765,10 @@ setDolp(Char *cp)
 
     if (dp) {
 	addla(dp);
-	xfree(dp);
+	xfree((ptr_t) dp);
     }
-    else {
+    else
 	addla(cp);
-	xfree(cp);
-    }
 
     dolp = STRNULL;
     if (seterr)
@@ -800,6 +778,7 @@ setDolp(Char *cp)
 static void
 unDredc(int c)
 {
+
     Dpeekrd = c;
 }
 
@@ -825,6 +804,7 @@ Dredc(void)
 static void
 Dtestq(int c)
 {
+
     if (cmap(c, QUOTES))
 	gflag = 1;
 }
@@ -838,49 +818,38 @@ void
 /*ARGSUSED*/
 heredoc(Char *term)
 {
-    Char obuf[BUFSIZE], lbuf[BUFSIZE], mbuf[BUFSIZE];
-    struct timespec tv;
-    Char *Dv[2], *lbp, *obp, *mbp, **vp;
-    char *tmp;
-    int c, ocnt, lcnt, mcnt;
-    int quoted;
+    int c;
+    Char   *Dv[2];
+    Char    obuf[BUFSIZ], lbuf[BUFSIZ], mbuf[BUFSIZ];
+    int     ocnt, lcnt, mcnt;
+    Char *lbp, *obp, *mbp;
+    Char  **vp;
+    bool    quoted;
+    char   tmp[] = "/tmp/sh.XXXXXXXX";
 
-again:
-    tmp = short2str(shtemp);
-    if (open(tmp, O_RDWR | O_CREAT | O_TRUNC | O_EXCL, 0600) < 0) {
-	if (errno == EEXIST) {
-	    if (unlink(tmp) == -1) {
-		(void)clock_gettime(CLOCK_MONOTONIC, &tv);
-		mbp = putn((((int)tv.tv_sec) ^ 
-		    ((int)tv.tv_nsec) ^ ((int)getpid())) & 0x00ffffff);
-		shtemp = Strspl(STRtmpsh, mbp);
-		xfree(mbp);
-	    }
-	    goto again;
-	}
+    if (mkstemp(tmp) < 0)
 	stderror(ERR_SYSTEM, tmp, strerror(errno));
-    }
-    (void)unlink(tmp);		/* 0 0 inode! */
+    (void) unlink(tmp);		/* 0 0 inode! */
     Dv[0] = term;
     Dv[1] = NULL;
     gflag = 0;
     trim(Dv);
     rscan(Dv, Dtestq);
     quoted = gflag;
-    ocnt = BUFSIZE;
+    ocnt = BUFSIZ;
     obp = obuf;
     for (;;) {
 	/*
 	 * Read up a line
 	 */
 	lbp = lbuf;
-	lcnt = BUFSIZE - 4;
+	lcnt = BUFSIZ - 4;
 	for (;;) {
 	    c = readc(1);	/* 1 -> Want EOF returns */
 	    if (c < 0 || c == '\n')
 		break;
 	    if ((c &= TRIM) != '\0') {
-		*lbp++ = (Char)c;
+		*lbp++ = c;
 		if (--lcnt < 0) {
 		    setname("<<");
 		    stderror(ERR_NAME | ERR_OVERFLOW);
@@ -893,8 +862,9 @@ again:
 	 * Check for EOF or compare to terminator -- before expansion
 	 */
 	if (c < 0 || eq(lbuf, term)) {
-	    (void)write(0, short2str(obuf), (size_t)(BUFSIZE - ocnt));
-	    (void)lseek(0, (off_t)0, SEEK_SET);
+	    (void) write(STDIN_FILENO, short2str(obuf), 
+	        (size_t) (BUFSIZ - ocnt));
+	    (void) lseek(STDIN_FILENO, (off_t) 0, SEEK_SET);
 	    return;
 	}
 
@@ -905,11 +875,11 @@ again:
 	    *lbp++ = '\n';
 	    *lbp = 0;
 	    for (lbp = lbuf; (c = *lbp++) != '\0';) {
-		*obp++ = (Char)c;
+		*obp++ = c;
 		if (--ocnt == 0) {
-		    (void) write(0, short2str(obuf), BUFSIZE);
+		    (void) write(STDIN_FILENO, short2str(obuf), BUFSIZ);
 		    obp = obuf;
-		    ocnt = BUFSIZE;
+		    ocnt = BUFSIZ;
 		}
 	    }
 	    continue;
@@ -922,7 +892,7 @@ again:
 	Dcp = lbuf;
 	Dvp = Dv + 1;
 	mbp = mbuf;
-	mcnt = BUFSIZE - 4;
+	mcnt = BUFSIZ - 4;
 	for (;;) {
 	    c = DgetC(DODOL);
 	    if (c == DEOF)
@@ -937,7 +907,7 @@ again:
 		else
 		    c |= QUOTE;
 	    }
-	    *mbp++ = (Char)c;
+	    *mbp++ = c;
 	    if (--mcnt == 0) {
 		setname("<<");
 		stderror(ERR_NAME | ERR_OVERFLOW);
@@ -971,16 +941,16 @@ again:
 	    for (mbp = *vp; *mbp; mbp++) {
 		*obp++ = *mbp & TRIM;
 		if (--ocnt == 0) {
-		    (void)write(0, short2str(obuf), BUFSIZE);
+		    (void) write(STDIN_FILENO, short2str(obuf), BUFSIZ);
 		    obp = obuf;
-		    ocnt = BUFSIZE;
+		    ocnt = BUFSIZ;
 		}
 	    }
 	    *obp++ = '\n';
 	    if (--ocnt == 0) {
-		(void)write(0, short2str(obuf), BUFSIZE);
+		(void) write(STDIN_FILENO, short2str(obuf), BUFSIZ);
 		obp = obuf;
-		ocnt = BUFSIZE;
+		ocnt = BUFSIZ;
 	    }
 	}
 	if (pargv)

@@ -1,4 +1,5 @@
-/* $NetBSD: file.c,v 1.33 2020/09/29 02:58:51 msaitoh Exp $ */
+/*	$OpenBSD: file.c,v 1.16 2009/10/27 23:59:21 deraadt Exp $	*/
+/*	$NetBSD: file.c,v 1.11 1996/11/08 19:34:37 christos Exp $	*/
 
 /*-
  * Copyright (c) 1980, 1991, 1993
@@ -29,34 +30,20 @@
  * SUCH DAMAGE.
  */
 
-#ifdef __linux__
-#include <bsd/sys/cdefs.h>
-#else
-#include <sys/cdefs.h>
-#endif
-#ifndef lint
-#if 0
-static char sccsid[] = "@(#)file.c	8.2 (Berkeley) 3/19/94";
-#else
-__RCSID("$NetBSD: file.c,v 1.33 2020/09/29 02:58:51 msaitoh Exp $");
-#endif
-#endif /* not lint */
-
 #ifdef FILEC
 
-#include <sys/ioctl.h>
 #include <sys/param.h>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
-#include <linux/tty.h>
-
+#include <termios.h>
 #include <dirent.h>
 #include <pwd.h>
-#include <termios.h>
-#include <stdarg.h>
 #include <stdlib.h>
 #include <unistd.h>
-
+#ifndef SHORT_STRINGS
 #include <string.h>
+#endif /* SHORT_STRINGS */
+#include <stdarg.h>
 
 #include "csh.h"
 #include "extern.h"
@@ -77,33 +64,109 @@ __RCSID("$NetBSD: file.c,v 1.33 2020/09/29 02:58:51 msaitoh Exp $");
 #define FALSE 0
 #endif
 
-#define ESC '\033'
+#define ESC	'\033'
 
 typedef enum {
     LIST, RECOGNIZE
 }       COMMAND;
 
-static void catn(Char *, Char *, size_t);
-static void copyn(Char *, Char *, size_t);
-static Char filetype(Char *, Char *);
-static void print_by_column(Char *, Char *[], size_t);
-static Char *tilde(Char *, Char *);
-static void beep(void);
-static void extract_dir_and_name(Char *, Char *, Char *);
-static Char *getentry(DIR *);
-static void free_items(Char **, size_t);
-static size_t tsearch(Char *, COMMAND, size_t);
-static int recognize(Char *, Char *, size_t, size_t);
-static int is_prefix(Char *, Char *);
-static int is_suffix(Char *, Char *);
-static int ignored(Char *);
+static void	 setup_tty(int);
+static void	 back_to_col_1(void);
+static void	 pushback(Char *);
+static void	 catn(Char *, Char *, int);
+static void	 copyn(Char *, Char *, int);
+static Char	 filetype(Char *, Char *);
+static void	 print_by_column(Char *, Char *[], int);
+static Char	*tilde(Char *, Char *);
+static void	 retype(void);
+static void	 beep(void);
+static void	 print_recognized_stuff(Char *);
+static void	 extract_dir_and_name(Char *, Char *, Char *);
+static Char	*getentry(DIR *, int);
+static void	 free_items(Char **, int);
+static int	 tsearch(Char *, COMMAND, int);
+static int	 recognize(Char *, Char *, int, int);
+static int	 is_prefix(Char *, Char *);
+static int	 is_suffix(Char *, Char *);
+static int	 ignored(Char *);
 
 /*
  * Put this here so the binary can be patched with adb to enable file
  * completion by default.  Filec controls completion, nobeep controls
  * ringing the terminal bell on incomplete expansions.
  */
-int filec = 0;
+bool    filec = 0;
+
+static void
+setup_tty(int on)
+{
+    struct termios tchars;
+
+    (void) tcgetattr(SHIN, &tchars);
+
+    if (on) {
+	tchars.c_cc[VEOL] = ESC;
+	if (tchars.c_lflag & ICANON)
+	    on = TCSADRAIN;
+	else {
+	    tchars.c_lflag |= ICANON;
+	    on = TCSAFLUSH;
+	}
+    }
+    else {
+	tchars.c_cc[VEOL] = _POSIX_VDISABLE;
+	on = TCSADRAIN;
+    }
+
+    (void) tcsetattr(SHIN, on, &tchars);
+}
+
+/*
+ * Move back to beginning of current line
+ */
+static void
+back_to_col_1(void)
+{
+    struct termios tty, tty_normal;
+    sigset_t sigset, osigset;
+
+    sigemptyset(&sigset);
+    sigaddset(&sigset, SIGINT);
+    sigprocmask(SIG_BLOCK, &sigset, &osigset);
+    (void) tcgetattr(SHOUT, &tty);
+    tty_normal = tty;
+    tty.c_iflag &= ~INLCR;
+    tty.c_oflag &= ~ONLCR;
+    (void) tcsetattr(SHOUT, TCSADRAIN, &tty);
+    (void) write(SHOUT, "\r", 1);
+    (void) tcsetattr(SHOUT, TCSADRAIN, &tty_normal);
+    sigprocmask(SIG_SETMASK, &osigset, NULL);
+}
+
+/*
+ * Push string contents back into tty queue
+ */
+static void
+pushback(Char *string)
+{
+    Char *p;
+    struct termios tty, tty_normal;
+    sigset_t sigset, osigset;
+    char    c;
+
+    sigemptyset(&sigset);
+    sigaddset(&sigset, SIGINT);
+    sigprocmask(SIG_BLOCK, &sigset, &osigset);
+    (void) tcgetattr(SHOUT, &tty);
+    tty_normal = tty;
+    tty.c_lflag &= ~(ECHOKE | ECHO | ECHOE | ECHOK | ECHONL | ECHOPRT | ECHOCTL);
+    (void) tcsetattr(SHOUT, TCSADRAIN, &tty);
+
+    for (p = string; (c = *p) != '\0'; p++)
+	(void) ioctl(SHOUT, TIOCSTI, (ioctl_t) & c);
+    (void) tcsetattr(SHOUT, TCSADRAIN, &tty_normal);
+    sigprocmask(SIG_SETMASK, &osigset, NULL);
+}
 
 /*
  * Concatenate src onto tail of des.
@@ -111,11 +174,11 @@ int filec = 0;
  * Always null terminate.
  */
 static void
-catn(Char *des, Char *src, size_t count)
+catn(Char *des, Char *src, int count)
 {
-    while (count-- > 0 && *des)
+    while (--count >= 0 && *des)
 	des++;
-    while (count-- > 0)
+    while (--count >= 0)
 	if ((*des++ = *src++) == 0)
 	    return;
     *des = '\0';
@@ -126,33 +189,37 @@ catn(Char *des, Char *src, size_t count)
  * and always null terminate.
  */
 static void
-copyn(Char *des, Char *src, size_t count)
+copyn(Char *des, Char *src, int count)
 {
-    while (count-- > 0)
+    while (--count >= 0)
 	if ((*des++ = *src++) == 0)
 	    return;
     *des = '\0';
 }
 
-static Char
+static  Char
 filetype(Char *dir, Char *file)
 {
+    Char    path[MAXPATHLEN];
     struct stat statb;
-    Char path[MAXPATHLEN];
 
-    catn(Strcpy(path, dir), file, sizeof(path) / sizeof(Char));
+    Strlcpy(path, dir, sizeof path/sizeof(Char));
+    catn(path, file, sizeof(path) / sizeof(Char));
     if (lstat(short2str(path), &statb) == 0) {
 	switch (statb.st_mode & S_IFMT) {
 	case S_IFDIR:
 	    return ('/');
+
 	case S_IFLNK:
 	    if (stat(short2str(path), &statb) == 0 &&	/* follow it out */
 		S_ISDIR(statb.st_mode))
 		return ('>');
 	    else
 		return ('@');
+
 	case S_IFSOCK:
 	    return ('=');
+
 	default:
 	    if (statb.st_mode & 0111)
 		return ('*');
@@ -167,11 +234,9 @@ static struct winsize win;
  * Print sorted down columns
  */
 static void
-print_by_column(Char *dir, Char *items[], size_t count)
+print_by_column(Char *dir, Char *items[], int count)
 {
-    size_t c, columns, i, maxwidth, r, rows;
-
-    maxwidth = 0;
+    int i, rows, r, c, maxwidth = 0, columns;
 
     if (ioctl(SHOUT, TIOCGWINSZ, (ioctl_t) & win) < 0 || win.ws_col == 0)
 	win.ws_col = 80;
@@ -186,10 +251,10 @@ print_by_column(Char *dir, Char *items[], size_t count)
 	for (c = 0; c < columns; c++) {
 	    i = c * rows + r;
 	    if (i < count) {
-		size_t w;
+		int w;
 
-		(void)fprintf(cshout, "%s", vis_str(items[i]));
-		(void)fputc(dir ? filetype(dir, items[i]) : ' ', cshout);
+		(void) fprintf(cshout, "%s", vis_str(items[i]));
+		(void) fputc(dir ? filetype(dir, items[i]) : ' ', cshout);
 		if (c < columns - 1) {	/* last column? */
 		    w = Strlen(items[i]) + 1;
 		    for (; w < maxwidth; w++)
@@ -197,8 +262,8 @@ print_by_column(Char *dir, Char *items[], size_t count)
 		}
 	    }
 	}
-	(void)fputc('\r', cshout);
-	(void)fputc('\n', cshout);
+	(void) fputc('\r', cshout);
+	(void) fputc('\n', cshout);
     }
 }
 
@@ -211,33 +276,80 @@ print_by_column(Char *dir, Char *items[], size_t count)
 static Char *
 tilde(Char *new, Char *old)
 {
-    static Char person[40];
-    struct passwd *pw;
     Char *o, *p;
+    struct passwd *pw;
+    static Char person[40];
 
-    if (old[0] != '~')
-	return (Strcpy(new, old));
+    if (old[0] != '~') {
+	Strlcpy(new, old, MAXPATHLEN);
+	return new;
+    }
 
     for (p = person, o = &old[1]; *o && *o != '/'; *p++ = *o++)
 	continue;
     *p = '\0';
     if (person[0] == '\0')
-	(void)Strcpy(new, value(STRhome));
+	(void) Strlcpy(new, value(STRhome), MAXPATHLEN);
     else {
 	pw = getpwnam(short2str(person));
 	if (pw == NULL)
 	    return (NULL);
-	(void)Strcpy(new, str2short(pw->pw_dir));
+	(void) Strlcpy(new, str2short(pw->pw_dir), MAXPATHLEN);
     }
-    (void)Strcat(new, o);
+    (void) Strlcat(new, o, MAXPATHLEN);
     return (new);
+}
+
+/*
+ * Cause pending line to be printed
+ */
+static void
+retype(void)
+{
+    struct termios tty;
+
+    (void) tcgetattr(SHOUT, &tty);
+    tty.c_lflag |= PENDIN;
+    (void) tcsetattr(SHOUT, TCSADRAIN, &tty);
 }
 
 static void
 beep(void)
 {
     if (adrof(STRnobeep) == 0)
-	(void)write(SHOUT, "\007", 1);
+	(void) write(SHOUT, "\007", 1);
+}
+
+/*
+ * Erase that silly ^[ and
+ * print the recognized part of the string
+ */
+static void
+print_recognized_stuff(Char *recognized_part)
+{
+    /* An optimized erasing of that silly ^[ */
+    (void) fputc('\b', cshout);
+    (void) fputc('\b', cshout);
+    switch (Strlen(recognized_part)) {
+
+    case 0:			/* erase two Characters: ^[ */
+	(void) fputc(' ', cshout);
+	(void) fputc(' ', cshout);
+	(void) fputc('\b', cshout);
+	(void) fputc('\b', cshout);
+	break;
+
+    case 1:			/* overstrike the ^, erase the [ */
+	(void) fprintf(cshout, "%s", vis_str(recognized_part));
+	(void) fputc(' ', cshout);
+	(void) fputc('\b', cshout);
+	break;
+
+    default:			/* overstrike both Characters ^[ */
+	(void) fprintf(cshout, "%s", vis_str(recognized_part));
+	break;
+    }
+    (void) fflush(cshout);
 }
 
 /*
@@ -256,84 +368,96 @@ extract_dir_and_name(Char *path, Char *dir, Char *name)
     }
     else {
 	copyn(name, ++p, MAXNAMLEN);
-	copyn(dir, path, (size_t)(p - path));
+	copyn(dir, path, p - path);
     }
 }
 
 static Char *
-getentry(DIR *dir_fd)
+getentry(DIR *dir_fd, int looking_for_lognames)
 {
+    struct passwd *pw;
     struct dirent *dirp;
 
+    if (looking_for_lognames) {
+	if ((pw = getpwent()) == NULL)
+	    return (NULL);
+	return (str2short(pw->pw_name));
+    }
     if ((dirp = readdir(dir_fd)) != NULL)
 	return (str2short(dirp->d_name));
     return (NULL);
 }
 
 static void
-free_items(Char **items, size_t numitems)
+free_items(Char **items, int numitems)
 {
-    size_t i;
+    int i;
 
     for (i = 0; i < numitems; i++)
-	xfree(items[i]);
-    xfree(items);
+	xfree((ptr_t) items[i]);
+    xfree((ptr_t) items);
 }
 
-#define FREE_ITEMS(items, numitems) { \
-	sigset_t nsigset, osigset;\
+#define FREE_ITEMS(items) { \
+	sigset_t sigset, osigset;\
 \
-	sigemptyset(&nsigset);\
-	(void) sigaddset(&nsigset, SIGINT);\
-	(void) sigprocmask(SIG_BLOCK, &nsigset, &osigset);\
+	sigemptyset(&sigset);\
+	sigaddset(&sigset, SIGINT);\
+	sigprocmask(SIG_BLOCK, &sigset, &osigset);\
 	free_items(items, numitems);\
-	(void) sigprocmask(SIG_SETMASK, &osigset, NULL);\
+	sigprocmask(SIG_SETMASK, &osigset, NULL);\
 }
 
 /*
  * Perform a RECOGNIZE or LIST command on string "word".
  */
-static size_t
-tsearch(Char *word, COMMAND command, size_t max_word_length)
+static int
+tsearch(Char *word, COMMAND command, int max_word_length)
 {
-    Char dir[MAXPATHLEN + 1], extended_name[MAXNAMLEN + 1];
-    Char name[MAXNAMLEN + 1], tilded_dir[MAXPATHLEN + 1];
     DIR *dir_fd;
-    Char *entry;
-    int ignoring;
-    size_t name_length, nignored, numitems;
-    Char **items = NULL;
-    size_t maxitems = 0;
+    int numitems = 0, ignoring = TRUE, nignored = 0;
+    int name_length, looking_for_lognames;
+    Char    tilded_dir[MAXPATHLEN], dir[MAXPATHLEN];
+    Char    name[MAXNAMLEN + 1], extended_name[MAXNAMLEN + 1];
+    Char   *entry;
+    Char   **items = NULL;
+    size_t  maxitems = 0;
 
-    numitems = 0;
-    ignoring = TRUE;
-    nignored = 0;
-
-    extract_dir_and_name(word, dir, name);
-    if (tilde(tilded_dir, dir) == 0)
-        return (0);
-    dir_fd = opendir(*tilded_dir ? short2str(tilded_dir) : ".");
-    if (dir_fd == NULL)
-        return (0);
+    looking_for_lognames = (*word == '~') && (Strchr(word, '/') == NULL);
+    if (looking_for_lognames) {
+	(void) setpwent();
+	copyn(name, &word[1], MAXNAMLEN);	/* name sans ~ */
+	dir_fd = NULL;
+    }
+    else {
+	extract_dir_and_name(word, dir, name);
+	if (tilde(tilded_dir, dir) == 0)
+	    return (0);
+	dir_fd = opendir(*tilded_dir ? short2str(tilded_dir) : ".");
+	if (dir_fd == NULL)
+	    return (0);
+    }
 
 again:				/* search for matches */
     name_length = Strlen(name);
-    for (numitems = 0; (entry = getentry(dir_fd)) != NULL;) {
+    for (numitems = 0; (entry = getentry(dir_fd, looking_for_lognames)) != NULL;) {
 	if (!is_prefix(name, entry))
 	    continue;
 	/* Don't match . files on null prefix match */
-	if (name_length == 0 && entry[0] == '.')
+	if (name_length == 0 && entry[0] == '.' &&
+	    !looking_for_lognames)
 	    continue;
 	if (command == LIST) {
-	    if ((size_t)numitems >= maxitems) {
+	    if (numitems >= maxitems) {
 		maxitems += 1024;
 		if (items == NULL)
-			items = xmalloc(sizeof(*items) * maxitems);
+			items = (Char **) xmalloc(sizeof(*items) * maxitems);
 		else
-			items = xrealloc(items, sizeof(*items) * maxitems);
- 	    }
-	    items[numitems] = xmalloc((size_t) (Strlen(entry) + 1) *
-	        sizeof(Char));
+			items = (Char **) xrealloc((ptr_t) items,
+			    sizeof(*items) * maxitems);
+	    }
+	    items[numitems] = (Char *) xmalloc((size_t) (Strlen(entry) + 1) *
+					       sizeof(Char));
 	    copyn(items[numitems], entry, MAXNAMLEN);
 	    numitems++;
 	}
@@ -341,33 +465,43 @@ again:				/* search for matches */
 	    if (ignoring && ignored(entry))
 		nignored++;
 	    else if (recognize(extended_name,
-	        entry, name_length, ++numitems))
+			       entry, name_length, ++numitems))
 		break;
 	}
     }
     if (ignoring && numitems == 0 && nignored > 0) {
 	ignoring = FALSE;
 	nignored = 0;
-	rewinddir(dir_fd);
+	if (looking_for_lognames)
+	    (void) setpwent();
+	else
+	    rewinddir(dir_fd);
 	goto again;
     }
 
-    (void)closedir(dir_fd);
+    if (looking_for_lognames)
+	(void) endpwent();
+    else
+	(void) closedir(dir_fd);
     if (numitems == 0)
 	return (0);
     if (command == RECOGNIZE) {
-	/* put back dir part */
-	copyn(word, dir, max_word_length);
+	if (looking_for_lognames)
+	    copyn(word, STRtilde, 1);
+	else
+	    /* put back dir part */
+	    copyn(word, dir, max_word_length);
 	/* add extended name */
 	catn(word, extended_name, max_word_length);
 	return (numitems);
     }
     else {			/* LIST */
-	qsort(items, numitems, sizeof(items[0]), 
-		(int (*) (const void *, const void *)) sortscmp);
-	print_by_column(tilded_dir, items, numitems);
+	qsort((ptr_t) items, numitems, sizeof(*items),
+		(int (*)(const void *, const void *)) sortscmp);
+	print_by_column(looking_for_lognames ? NULL : tilded_dir,
+			items, numitems);
 	if (items != NULL)
-	    FREE_ITEMS(items, numitems);
+	    FREE_ITEMS(items);
     }
     return (0);
 }
@@ -381,13 +515,13 @@ again:				/* search for matches */
  * If we shorten it back to the prefix length, stop searching.
  */
 static int
-recognize(Char *extended_name, Char *entry, size_t name_length, size_t numitems)
+recognize(Char *extended_name, Char *entry, int name_length, int numitems)
 {
     if (numitems == 1)		/* 1st match */
 	copyn(extended_name, entry, MAXNAMLEN);
     else {			/* 2nd & subsequent matches */
-	Char *ent, *x;
-	size_t len = 0;
+	Char *x, *ent;
+	int len = 0;
 
 	x = extended_name;
 	for (ent = entry; *x && *x == *ent++; x++, len++)
@@ -416,7 +550,7 @@ is_prefix(Char *check, Char *template)
 
 /*
  *  Return true if the Chars in template appear at the
- *  end of check, I.e., are its suffix.
+ *  end of check, I.e., are it's suffix.
  */
 static int
 is_suffix(Char *check, Char *template)
@@ -435,110 +569,72 @@ is_suffix(Char *check, Char *template)
     }
 }
 
-ssize_t
-tenex(Char *inputline, size_t inputline_size)
+int
+tenex(Char *inputline, int inputline_size)
 {
-    struct termios saved, raw;
-    static Char delims[] = {' ', '\'', '"', '\t', ';', '&', '<',
+    int numitems, num_read;
+    char    tinputline[BUFSIZ];
+
+    setup_tty(ON);
+
+    while ((num_read = read(SHIN, tinputline, BUFSIZ)) > 0) {
+	int     i;
+	static Char delims[] = {' ', '\'', '"', '\t', ';', '&', '<',
 	'>', '(', ')', '|', '^', '%', '\0'};
-    size_t cursor = 0, length = 0;
-    ssize_t nread = -1;
+	Char *str_end, *word_start, last_Char, should_retype;
+	int space_left;
+	COMMAND command;
 
-    if (tcgetattr(SHIN, &saved) < 0)
-	return (-1);
-    raw = saved;
-    raw.c_iflag &= ~(ICRNL | INLCR | IGNCR | IXON);
-    raw.c_lflag &= ~(ICANON | ECHO | ECHOE | ECHOK | ECHONL | ECHOCTL | IEXTEN);
-    raw.c_cc[VMIN] = 1;
-    raw.c_cc[VTIME] = 0;
-    if (tcsetattr(SHIN, TCSADRAIN, &raw) < 0)
-	return (-1);
+	for (i = 0; i < num_read; i++)
+	    inputline[i] = (unsigned char) tinputline[i];
+	last_Char = inputline[num_read - 1] & ASCII;
 
-    inputline[0] = '\0';
-    for (;;) {
-	unsigned char ch;
-	size_t i;
-
-	nread = read(SHIN, &ch, 1);
-	if (nread <= 0)
+	if (last_Char == '\n' || num_read == inputline_size)
 	    break;
-	if (ch == '\r' || ch == '\n') {
-	    if (length + 1 >= inputline_size) {
-		nread = -1;
+	command = (last_Char == ESC) ? RECOGNIZE : LIST;
+	if (command == LIST)
+	    (void) fputc('\n', cshout);
+	str_end = &inputline[num_read];
+	if (last_Char == ESC)
+	    --str_end;		/* wipeout trailing cmd Char */
+	*str_end = '\0';
+	/*
+	 * Find LAST occurrence of a delimiter in the inputline. The word start
+	 * is one Character past it.
+	 */
+	for (word_start = str_end; word_start > inputline; --word_start)
+	    if (Strchr(delims, word_start[-1]))
 		break;
-	    }
-	    inputline[length++] = '\n';
-	    inputline[length] = '\0';
-	    (void)fputc('\n', cshout);
-	    nread = (ssize_t)length;
-	    break;
-	}
-	if (ch == saved.c_cc[VERASE] || ch == '\b' || ch == '\177') {
-	    if (cursor != 0) {
-		(void)memmove(&inputline[cursor - 1], &inputline[cursor],
-		    (length - cursor + 1) * sizeof(*inputline));
-		cursor--;
-		length--;
-	    }
-	} else if (ch == saved.c_cc[VKILL]) {
-	    cursor = length = 0;
-	    inputline[0] = '\0';
-	} else if (ch == '\027') {
-	    size_t old_cursor = cursor;
+	space_left = inputline_size - (word_start - inputline) - 1;
+	numitems = tsearch(word_start, command, space_left);
 
-	    while (cursor != 0 && inputline[cursor - 1] == ' ')
-		cursor--;
-	    while (cursor != 0 && inputline[cursor - 1] != ' ')
-		cursor--;
-	    (void)memmove(&inputline[cursor], &inputline[old_cursor],
-		(length - old_cursor + 1) * sizeof(*inputline));
-	    length -= old_cursor - cursor;
-	} else if (ch == ESC) {
-	    Char *word_start;
-	    size_t space_left, numitems;
-
-	    for (word_start = &inputline[cursor]; word_start > inputline;
-		--word_start)
-		if (Strchr(delims, word_start[-1]))
-		    break;
-	    space_left = inputline_size -
-		(size_t)(word_start - inputline) - 1;
-	    numitems = tsearch(word_start, RECOGNIZE, space_left);
-	    length = Strlen(inputline);
-	    cursor = length;
-	    if (numitems != 1)
+	if (command == RECOGNIZE) {
+	    /* print from str_end on */
+	    print_recognized_stuff(str_end);
+	    if (numitems != 1)	/* Beep = No match/ambiguous */
 		beep();
-	} else if (ch == '\004') {
-	    Char *word_start;
-	    size_t space_left;
+	}
 
-	    for (word_start = &inputline[cursor]; word_start > inputline;
-		--word_start)
-		if (Strchr(delims, word_start[-1]))
-		    break;
-	    (void)fputc('\n', cshout);
-	    space_left = inputline_size -
-		(size_t)(word_start - inputline) - 1;
-	    (void)tsearch(word_start, LIST, space_left);
-	} else if (ch >= ' ' && ch != '\177' &&
-	    length + 1 < inputline_size) {
-	    (void)memmove(&inputline[cursor + 1], &inputline[cursor],
-		(length - cursor + 1) * sizeof(*inputline));
-	    inputline[cursor++] = ch;
-	    length++;
-	} else
-	    beep();
-
-	(void)fputc('\r', cshout);
-	printprompt();
-	(void)fprintf(cshout, "%s", vis_str(inputline));
-	(void)fputs("\033[K", cshout);
-	for (i = cursor; i < length; i++)
-	    (void)fputc('\b', cshout);
-	(void)fflush(cshout);
+	/*
+	 * Tabs in the input line cause trouble after a pushback. tty driver
+	 * won't backspace over them because column positions are now
+	 * incorrect. This is solved by retyping over current line.
+	 */
+	should_retype = FALSE;
+	if (Strchr(inputline, '\t')) {	/* tab Char in input line? */
+	    back_to_col_1();
+	    should_retype = TRUE;
+	}
+	if (command == LIST)	/* Always retype after a LIST */
+	    should_retype = TRUE;
+	if (should_retype)
+	    printprompt();
+	pushback(inputline);
+	if (should_retype)
+	    retype();
     }
-    (void)tcsetattr(SHIN, TCSADRAIN, &saved);
-    return (nread);
+    setup_tty(OFF);
+    return (num_read);
 }
 
 static int

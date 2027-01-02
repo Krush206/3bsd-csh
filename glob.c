@@ -1,4 +1,5 @@
-/* $NetBSD: glob.c,v 1.31 2019/01/05 16:56:25 christos Exp $ */
+/*	$OpenBSD: glob.c,v 1.13 2009/10/27 23:59:21 deraadt Exp $	*/
+/*	$NetBSD: glob.c,v 1.10 1995/03/21 09:03:01 cgd Exp $	*/
 
 /*-
  * Copyright (c) 1980, 1991, 1993
@@ -29,43 +30,28 @@
  * SUCH DAMAGE.
  */
 
-#ifdef __linux__
-#include <bsd/sys/cdefs.h>
-#else
-#include <sys/cdefs.h>
-#endif
-#ifndef lint
-#if 0
-static char sccsid[] = "@(#)glob.c	8.1 (Berkeley) 5/31/93";
-#else
-__RCSID("$NetBSD: glob.c,v 1.31 2019/01/05 16:56:25 christos Exp $");
-#endif
-#endif /* not lint */
-
 #include <sys/param.h>
-
-#include <errno.h>
 #include <glob.h>
-#include <stdarg.h>
-#include <stddef.h>
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <stdarg.h>
 
 #include "csh.h"
 #include "extern.h"
 
 static int noglob;
-static int gargsiz, pargsiz;
+static int pargsiz, gargsiz;
 
 /*
  * Values for gflag
  */
-#define	G_NONE 0		/* No globbing needed			*/
-#define	G_GLOB 1		/* string contains *?[] characters	*/
-#define	G_CSH 2			/* string contains ~`{ characters	*/
+#define	G_NONE	0		/* No globbing needed			*/
+#define	G_GLOB	1		/* string contains *?[] characters	*/
+#define	G_CSH	2		/* string contains ~`{ characters	*/
 
-#define	GLOBSPACE 100		/* Alloc increment			*/
+#define	GLOBSPACE	100	/* Alloc increment			*/
 
 #define LBRC '{'
 #define RBRC '}'
@@ -73,10 +59,10 @@ static int gargsiz, pargsiz;
 #define RBRK ']'
 #define EOS '\0'
 
-Char **gargv = NULL;
-Char **pargv = NULL;
-long gargc = 0;
-long pargc = 0;
+Char  **gargv = NULL;
+long    gargc = 0;
+Char  **pargv = NULL;
+long    pargc = 0;
 
 /*
  * globbing is now done in two stages. In the first pass we expand
@@ -87,21 +73,21 @@ long pargc = 0;
  * handled in glob() which is part of the 4.4BSD libc.
  *
  */
-static Char *globtilde(Char **, Char *);
-static Char *handleone(Char *, Char **, int);
-static Char **libglob(Char **);
-static Char **globexpand(Char **);
-static int globbrace(Char *, Char *, Char ***);
-static void expbrace(Char ***, Char ***, size_t);
-static int pmatch(const Char *, const Char *);
-static void pword(void);
-static void psave(int);
-static void backeval(Char *, int);
+static Char	*globtilde(Char **, Char *);
+static Char	**libglob(Char **);
+static Char	**globexpand(Char **);
+static int	globbrace(Char *, Char *, Char ***);
+static void	expbrace(Char ***, Char ***, int);
+static int	pmatch(Char *, Char *);
+static void	pword(void);
+static void	psave(int);
+static void	backeval(Char *, bool);
+
 
 static Char *
 globtilde(Char **nv, Char *s)
 {
-    Char gbuf[MAXPATHLEN], *b, *e, *gstart, *u;
+    Char    gbuf[MAXPATHLEN], *gstart, *b, *u, *e;
 
     gstart = gbuf;
     *gstart++ = *s++;
@@ -111,7 +97,7 @@ globtilde(Char **nv, Char *s)
 	 *b++ = *s++)
 	 continue;
     *b = EOS;
-    if (gethdir(gstart)) {
+    if (gethdir(gstart, &gbuf[sizeof(gbuf)/sizeof(Char)] - gstart)) {
 	blkfree(nv);
 	if (*gstart)
 	    stderror(ERR_UNKUSER, vis_str(gstart));
@@ -123,20 +109,22 @@ globtilde(Char **nv, Char *s)
 	*b++ = *s++;
     *b = EOS;
     --u;
-    xfree(u);
+    xfree((ptr_t) u);
     return (Strsave(gstart));
 }
 
 static int
 globbrace(Char *s, Char *p, Char ***bl)
 {
-    Char gbuf[MAXPATHLEN];
-    Char *lm, *pe, *pl, *pm, **nv, **vl;
-    int i, len, size;
+    int     i, len;
+    Char   *pm, *pe, *lm, *pl;
+    Char  **nv, **vl;
+    Char    gbuf[MAXPATHLEN];
+    int     size = GLOBSPACE;
 
-    size = GLOBSPACE;
-    nv = vl = xmalloc(sizeof(Char *) * (size_t)size);
+    nv = vl = (Char **) xmalloc((size_t) sizeof(Char *) * size);
     *vl = NULL;
+
     len = 0;
     /* copy part up to the brace */
     for (lm = gbuf, p = s; *p != LBRC; *lm++ = *p++)
@@ -193,15 +181,16 @@ globbrace(Char *s, Char *p, Char ***bl)
 		Char    savec = *pm;
 
 		*pm = EOS;
-		(void)Strcpy(lm, pl);
-		(void)Strcat(gbuf, pe + 1);
+		(void) Strlcpy(lm, pl, &gbuf[sizeof(gbuf)/sizeof(Char)] - lm);
+		(void) Strlcat(gbuf, pe + 1, MAXPATHLEN);
 		*pm = savec;
 		*vl++ = Strsave(gbuf);
 		len++;
 		pl = pm + 1;
 		if (vl == &nv[size]) {
 		    size += GLOBSPACE;
-		    nv = xrealloc(nv, (size_t)size * sizeof(Char *));
+		    nv = (Char **) xrealloc((ptr_t) nv, (size_t)
+					    size * sizeof(Char *));
 		    vl = &nv[size - GLOBSPACE];
 		}
 	    }
@@ -214,76 +203,80 @@ globbrace(Char *s, Char *p, Char ***bl)
     return (len);
 }
 
+
 static void
-expbrace(Char ***nvp, Char ***elp, size_t size)
+expbrace(Char ***nvp, Char ***elp, int size)
 {
-    Char **ex, **nv, *s, **vl;
+    Char **vl, **el, **nv, *s;
 
     vl = nv = *nvp;
     if (elp != NULL)
-	ex = *elp;
+	el = *elp;
     else
-	for (ex = vl; *ex; ex++)
+	for (el = vl; *el; el++)
 	    continue;
 
     for (s = *vl; s; s = *++vl) {
-	Char *b, **bp, **vp;
+	Char   *b;
+	Char  **vp, **bp;
 
 	/* leave {} untouched for find */
 	if (s[0] == '{' && (s[1] == '\0' || (s[1] == '}' && s[2] == '\0')))
 	    continue;
 	if ((b = Strchr(s, '{')) != NULL) {
-	    Char **bl;
-	    int len;
+	    Char  **bl;
+	    int     len;
 
 	    if ((len = globbrace(s, b, &bl)) < 0) {
-		xfree(nv);
+		xfree((ptr_t) nv);
 		stderror(ERR_MISSING, -len);
 	    }
-	    xfree(s);
+	    xfree((ptr_t) s);
 	    if (len == 1) {
 		*vl-- = *bl;
-		xfree(bl);
+		xfree((ptr_t) bl);
 		continue;
 	    }
 	    len = blklen(bl);
-	    if (&ex[len] >= &nv[size]) {
-		ptrdiff_t l, e;
+	    if (&el[len] >= &nv[size]) {
+		int     l, e;
 
-		l = &ex[len] - &nv[size];
-		size += (size_t)(GLOBSPACE > l ? GLOBSPACE : l);
+		l = &el[len] - &nv[size];
+		size += GLOBSPACE > l ? GLOBSPACE : l;
 		l = vl - nv;
-		e = ex - nv;
-		nv = xrealloc(nv, (size_t)size * sizeof(Char *));
+		e = el - nv;
+		nv = (Char **) xrealloc((ptr_t) nv, (size_t)
+					size * sizeof(Char *));
 		vl = nv + l;
-		ex = nv + e;
+		el = nv + e;
 	    }
 	    vp = vl--;
 	    *vp = *bl;
 	    len--;
-	    for (bp = ex; bp != vp; bp--)
+	    for (bp = el; bp != vp; bp--)
 		bp[len] = *bp;
-	    ex += len;
+	    el += len;
 	    vp++;
 	    for (bp = bl + 1; *bp; *vp++ = *bp++)
 		continue;
-	    xfree(bl);
+	    xfree((ptr_t) bl);
 	}
 
     }
     if (elp != NULL)
-	*elp = ex;
+	*elp = el;
     *nvp = nv;
 }
 
 static Char **
 globexpand(Char **v)
 {
-    Char **ex, **nv, *s, **vl;
-    size_t size;
+    Char   *s;
+    Char  **nv, **vl, **el;
+    int     size = GLOBSPACE;
 
-    size = GLOBSPACE;
-    nv = vl = xmalloc(sizeof(Char *) * size);
+
+    nv = vl = (Char **) xmalloc((size_t) sizeof(Char *) * size);
     *vl = NULL;
 
     /*
@@ -291,25 +284,27 @@ globexpand(Char **v)
      */
     while ((s = *v++) != NULL) {
 	if (Strchr(s, '`')) {
-	    int i;
+	    int     i;
 
 	    (void) dobackp(s, 0);
 	    for (i = 0; i < pargc; i++) {
 		*vl++ = pargv[i];
 		if (vl == &nv[size]) {
 		    size += GLOBSPACE;
-		    nv = xrealloc(nv, (size_t)size * sizeof(Char *));
+		    nv = (Char **) xrealloc((ptr_t) nv,
+					    (size_t) size * sizeof(Char *));
 		    vl = &nv[size - GLOBSPACE];
 		}
 	    }
-	    xfree(pargv);
+	    xfree((ptr_t) pargv);
 	    pargv = NULL;
 	}
 	else {
 	    *vl++ = Strsave(s);
 	    if (vl == &nv[size]) {
 		size += GLOBSPACE;
-		nv = xrealloc(nv, size * sizeof(Char *));
+		nv = (Char **) xrealloc((ptr_t) nv, (size_t)
+					size * sizeof(Char *));
 		vl = &nv[size - GLOBSPACE];
 	    }
 	}
@@ -322,8 +317,8 @@ globexpand(Char **v)
     /*
      * Step 2: expand braces
      */
-    ex = vl;
-    expbrace(&nv, &ex, size);
+    el = vl;
+    expbrace(&nv, &el, size);
 
     /*
      * Step 3: expand ~
@@ -339,25 +334,26 @@ globexpand(Char **v)
 static Char *
 handleone(Char *str, Char **vl, int action)
 {
-    Char *cp, **vlp;
 
-    vlp = vl;
+    Char   *cp, **vlp = vl;
+
     switch (action) {
     case G_ERROR:
 	setname(vis_str(str));
 	blkfree(vl);
 	stderror(ERR_NAME | ERR_AMBIG);
-	/* NOTREACHED */
+	break;
     case G_APPEND:
 	trim(vlp);
 	str = Strsave(*vlp++);
 	do {
 	    cp = Strspl(str, STRspace);
-	    xfree(str);
+	    xfree((ptr_t) str);
 	    str = Strspl(cp, *vlp);
-	    xfree(cp);
+	    xfree((ptr_t) cp);
 	}
-	while (*++vlp);
+	while (*++vlp)
+	    ;
 	blkfree(vl);
 	break;
     case G_IGNORE:
@@ -373,14 +369,10 @@ handleone(Char *str, Char **vl, int action)
 static Char **
 libglob(Char **vl)
 {
-    glob_t globv;
-    char *ptr;
-    int gflgs, magic, match, nonomatch;
-
-    gflgs = GLOB_NOMAGIC;
-    magic = 0;
-    match = 0;
-    nonomatch = adrof(STRnonomatch) != 0;
+    int     gflgs = GLOB_QUOTE | GLOB_NOMAGIC;
+    glob_t  globv;
+    char   *ptr;
+    int     nonomatch = adrof(STRnonomatch) != 0, magic = 0, match = 0;
 
     if (!vl || !vl[0])
 	return (vl);
@@ -406,27 +398,24 @@ libglob(Char **vl)
 	    break;
 	}
 	if (globv.gl_flags & GLOB_MAGCHAR) {
-#ifdef __linux__
-	    match |= (globv.gl_pathc != 0);
-#else
 	    match |= (globv.gl_matchc != 0);
-#endif
 	    magic = 1;
 	}
 	gflgs |= GLOB_APPEND;
     }
-    while (*++vl);
+    while (*++vl)
+	;
     vl = (globv.gl_pathc == 0 || (magic && !match && !nonomatch)) ?
 	NULL : blk2short(globv.gl_pathv);
     globfree(&globv);
     return (vl);
 }
 
-Char *
+Char   *
 globone(Char *str, int action)
 {
-    Char *v[2], **vl, **vo;
-    int gflg;
+    Char   *v[2], **vl, **vo;
+    int    gflg;
 
     noglob = adrof(STRnoglob) != 0;
     gflag = 0;
@@ -444,14 +433,14 @@ globone(Char *str, int action)
 	vo = globexpand(v);
 	if (noglob || (gflg & G_GLOB) == 0) {
 	    if (vo[0] == NULL) {
-		xfree(vo);
+		xfree((ptr_t) vo);
 		return (Strsave(STRNULL));
 	    }
 	    if (vo[1] != NULL)
 		return (handleone(str, vo, action));
 	    else {
 		str = strip(vo[0]);
-		xfree(vo);
+		xfree((ptr_t) vo);
 		return (str);
 	    }
 	}
@@ -469,14 +458,14 @@ globone(Char *str, int action)
 	stderror(ERR_NAME | ERR_NOMATCH);
     }
     if (vl[0] == NULL) {
-	xfree(vl);
+	xfree((ptr_t) vl);
 	return (Strsave(STRNULL));
     }
     if (vl[1] != NULL)
 	return (handleone(str, vl, action));
     else {
 	str = strip(*vl);
-	xfree(vl);
+	xfree((ptr_t) vl);
 	return (str);
     }
 }
@@ -484,10 +473,9 @@ globone(Char *str, int action)
 Char  **
 globall(Char **v)
 {
-    Char **vl, **vo;
-    int gflg;
+    Char  **vl, **vo;
+    int   gflg = gflag;
 
-    gflg = gflag;
     if (!v || !v[0]) {
 	gargv = saveblk(v);
 	gargc = blklen(gargv);
@@ -520,7 +508,7 @@ void
 ginit(void)
 {
     gargsiz = GLOBSPACE;
-    gargv = xmalloc(sizeof(Char *) * (size_t)gargsiz);
+    gargv = (Char **) xmalloc((size_t) sizeof(Char *) * gargsiz);
     gargv[0] = 0;
     gargc = 0;
 }
@@ -562,7 +550,7 @@ tglob(Char **t)
 	     */
 	    if (c == '`') {
 		gflag |= G_CSH;
-		while (*p && *p != '`') 
+		while (*p && *p != '`')
 		    if (*p++ == '\\') {
 			if (*p)		/* Quoted chars */
 			    p++;
@@ -587,10 +575,11 @@ tglob(Char **t)
  * << redirection, and so we should not crunch blanks and tabs, separating
  * words only at newlines.
  */
-Char **
-dobackp(Char *cp, int literal)
+Char  **
+dobackp(Char *cp, bool literal)
 {
-    Char word[MAXPATHLEN], *ep, *lp, *rp;
+    Char *lp, *rp;
+    Char   *ep, word[MAXPATHLEN];
 
     if (pargv) {
 #ifdef notdef
@@ -599,7 +588,7 @@ dobackp(Char *cp, int literal)
 	blkfree(pargv);
     }
     pargsiz = GLOBSPACE;
-    pargv = xmalloc(sizeof(Char *) * (size_t)pargsiz);
+    pargv = (Char **) xmalloc((size_t) sizeof(Char *) * pargsiz);
     pargv[0] = NULL;
     pargcp = pargs = word;
     pargc = 0;
@@ -620,10 +609,8 @@ dobackp(Char *cp, int literal)
 		if (!*rp)
 		    goto oops;
 	    }
-	if (!*rp) {
-	oops:
-	    stderror(ERR_UNMATCHED, '`');
-	}
+	if (!*rp)
+    oops:  stderror(ERR_UNMATCHED, '`');
 	ep = Strsave(lp);
 	ep[rp - lp] = 0;
 	backeval(ep, literal);
@@ -632,14 +619,15 @@ dobackp(Char *cp, int literal)
 }
 
 static void
-backeval(Char *cp, int literal)
+backeval(Char *cp, bool literal)
 {
+    int icnt, c;
+    Char *ip;
     struct command faket;
-    char tibuf[BUFSIZE];
-    Char ibuf[BUFSIZE], *fakecom[2], *ip;
-    int pvec[2], c, quoted;
-    ssize_t icnt;
-    int hadnl;
+    bool    hadnl;
+    int     pvec[2], quoted;
+    Char   *fakecom[2], ibuf[BUFSIZ];
+    char    tibuf[BUFSIZ];
 
     hadnl = 0;
     icnt = 0;
@@ -669,12 +657,12 @@ backeval(Char *cp, int literal)
      */
     mypipe(pvec);
     if (pfork(&faket, -1) == 0) {
-	struct wordent fparaml;
+	struct wordent paraml;
 	struct command *t;
 
-	(void)close(pvec[0]);
-	(void)dmove(pvec[1], 1);
-	(void)dmove(SHERR, 2);
+	(void) close(pvec[0]);
+	(void) dmove(pvec[1], 1);
+	(void) dmove(SHERR, 2);
 	initdesc();
 	/*
 	 * Bugfix for nested backquotes by Michael Greim <greim@sbsvax.UUCP>,
@@ -684,13 +672,10 @@ backeval(Char *cp, int literal)
 	    blkfree(pargv), pargv = 0, pargsiz = 0;
 	/* mg, 21.dec.88 */
 	arginp = cp;
-	for (arginp = cp; *cp; cp++) {
-	    *cp &= TRIM;
-	    if (*cp == '\n' || *cp == '\r')
-		*cp = ';';
-	}
+	while (*cp)
+	    *cp++ &= TRIM;
 
-        /*
+	/*
 	 * In the child ``forget'' everything about current aliases or
 	 * eval vectors.
 	 */
@@ -698,37 +683,35 @@ backeval(Char *cp, int literal)
 	evalvec = NULL;
 	alvecp = NULL;
 	evalp = NULL;
-	(void) lex(&fparaml);
+	(void) lex(&paraml);
 	if (seterr)
 	    stderror(ERR_OLD);
-	alias(&fparaml);
-	t = syntax(fparaml.next, &fparaml, 0);
+	alias(&paraml);
+	t = syntax(paraml.next, &paraml, 0);
 	if (seterr)
 	    stderror(ERR_OLD);
 	if (t)
 	    t->t_dflg |= F_NOFORK;
-	(void)signal(SIGTSTP, SIG_IGN);
-	(void)signal(SIGTTIN, SIG_IGN);
-	(void)signal(SIGTTOU, SIG_IGN);
+	(void) signal(SIGTSTP, SIG_IGN);
+	(void) signal(SIGTTIN, SIG_IGN);
+	(void) signal(SIGTTOU, SIG_IGN);
 	execute(t, -1, NULL, NULL);
 	exitstat();
     }
-    xfree(cp);
-    (void)close(pvec[1]);
+    xfree((ptr_t) cp);
+    (void) close(pvec[1]);
     c = 0;
     ip = NULL;
     do {
-	int cnt;
-
-	cnt = 0;
+	int     cnt = 0;
 
 	for (;;) {
 	    if (icnt == 0) {
-		int i;
+		int     i;
 
 		ip = ibuf;
 		do
-		    icnt = read(pvec[0], tibuf, BUFSIZE);
+		    icnt = read(pvec[0], tibuf, BUFSIZ);
 		while (icnt == -1 && errno == EINTR);
 		if (icnt <= 0) {
 		    c = -1;
@@ -766,7 +749,7 @@ backeval(Char *cp, int literal)
 	    pword();
 	hadnl = 0;
     } while (c >= 0);
-    (void)close(pvec[0]);
+    (void) close(pvec[0]);
     pwait();
     prestjob();
 }
@@ -776,7 +759,7 @@ psave(int c)
 {
     if (--pnleft <= 0)
 	stderror(ERR_WTOOLONG);
-    *pargcp++ = (Char)c;
+    *pargcp++ = c;
 }
 
 static void
@@ -785,7 +768,8 @@ pword(void)
     psave(0);
     if (pargc == pargsiz - 1) {
 	pargsiz += GLOBSPACE;
-	pargv = xrealloc(pargv, (size_t)pargsiz * sizeof(Char *));
+	pargv = (Char **) xrealloc((ptr_t) pargv,
+				   (size_t) pargsiz * sizeof(Char *));
     }
     pargv[pargc++] = Strsave(pargs);
     pargv[pargc] = NULL;
@@ -793,21 +777,18 @@ pword(void)
     pnleft = MAXPATHLEN - 4;
 }
 
-int 
+int
 Gmatch(Char *string, Char *pattern)
 {
     Char **blk, **p;
-    int gpol, gres;
-
-    gpol = 1;
-    gres = 0;
+    int	   gpol = 1, gres = 0;
 
     if (*pattern == '^') {
 	gpol = 0;
 	pattern++;
     }
 
-    blk = xmalloc(GLOBSPACE * sizeof(Char *));
+    blk = (Char **) xmalloc(GLOBSPACE * sizeof(Char *));
     blk[0] = Strsave(pattern);
     blk[1] = NULL;
 
@@ -818,77 +799,60 @@ Gmatch(Char *string, Char *pattern)
 
     blkfree(blk);
     return(gres == gpol);
-} 
+}
 
 static int
-pmatch(const Char *name, const Char *pat)
+pmatch(Char *string, Char *pattern)
 {
-    int match, negate_range;
-    Char patc, namec, c;
-    const Char *nameNext, *nameStart, *nameEnd, *patNext;
+    Char stringc, patternc;
+    int     match, negate_range;
+    Char    rangec;
 
-    nameNext = nameStart = name;
-    patNext = pat;
-    nameEnd = NULL;
-
-    for (;;) {
-	namec = *name & TRIM;
-	if (namec == 0)
-	    nameEnd = name;
-	patc = *pat;
-	switch (patc) {
+    for (;; ++string) {
+	stringc = *string & TRIM;
+	patternc = *pattern++;
+	switch (patternc) {
 	case 0:
-	    if (namec == 0)
-		return 1;
-	    break;
+	    return (stringc == 0);
 	case '?':
-	    if (namec == 0)
-		break;
-	    pat++;
-	    name++;
-	    continue;
+	    if (stringc == 0)
+		return (0);
+	    break;
 	case '*':
-	    while ((pat[1] & TRIM) == '*')
-		pat++;
-	    patNext = pat;
-	    nameNext = name + 1;
-	    pat++;
-	    continue;
+	    if (!*pattern)
+		return (1);
+	    while (*string)
+		if (Gmatch(string++, pattern))
+		    return (1);
+	    return (0);
 	case '[':
 	    match = 0;
-	    if (namec == 0)
-		break;
-	    pat++;
-	    name++;
-	    if ((negate_range = (*pat == '^')) != 0)
-		pat++;
-	    while ((c = *pat++) != ']') {
-		c &= TRIM;
-		if (*pat == '-') {
-		    if (c <= namec && namec <= (pat[1] & TRIM))
-			match = 1;
-		    pat += 2;
-		} else if (c == namec)
-		    match = 1;
-		else if (c == 0)
-		    stderror(ERR_NAME | ERR_MISSING, ']');
+	    if ((negate_range = (*pattern == '^')) != 0)
+		pattern++;
+	    while ((rangec = *pattern++) != '\0') {
+		if (rangec == ']')
+		    break;
+		if (match)
+		    continue;
+		if (rangec == '-' && *(pattern-2) != '[' && *pattern  != ']') {
+		    match = (stringc <= (*pattern & TRIM) &&
+			      (*(pattern-2) & TRIM) <= stringc);
+		    pattern++;
+		}
+		else
+		    match = (stringc == (rangec & TRIM));
 	    }
+	    if (rangec == 0)
+		stderror(ERR_NAME | ERR_MISSING, ']');
 	    if (match == negate_range)
-		break;
-	    continue;
+		return (0);
+	    break;
 	default:
-	    if ((patc & TRIM) != namec)
-		break;
-	    pat++;
-	    name++;
-	    continue;
+	    if ((patternc & TRIM) != stringc)
+		return (0);
+	    break;
+
 	}
-	if (nameNext != nameStart && (nameEnd == NULL || nameNext <= nameEnd)) {
-	    pat = patNext;
-	    name = nameNext;
-	    continue;
-	}
-	return 0;
     }
 }
 
@@ -896,7 +860,7 @@ void
 Gcat(Char *s1, Char *s2)
 {
     Char *p, *q;
-    ptrdiff_t n;
+    int     n;
 
     for (p = s1; *p++;)
 	continue;
@@ -905,10 +869,11 @@ Gcat(Char *s1, Char *s2)
     n = (p - s1) + (q - s2) - 1;
     if (++gargc >= gargsiz) {
 	gargsiz += GLOBSPACE;
-	gargv = xrealloc(gargv, (size_t)gargsiz * sizeof(Char *));
+	gargv = (Char **) xrealloc((ptr_t) gargv,
+				   (size_t) gargsiz * sizeof(Char *));
     }
     gargv[gargc] = 0;
-    p = gargv[gargc - 1] = xmalloc((size_t)n * sizeof(Char));
+    p = gargv[gargc - 1] = (Char *) xmalloc((size_t) n * sizeof(Char));
     for (q = s1; (*p++ = *q++) != '\0';)
 	continue;
     for (p--, q = s2; (*p++ = *q++) != '\0';)
@@ -917,29 +882,27 @@ Gcat(Char *s1, Char *s2)
 
 #ifdef FILEC
 int
-sortscmp(const void *va, const void *vb)
+sortscmp(ptr_t a, ptr_t b)
 {
 #if defined(NLS) && !defined(NOSTRCOLL)
-    char buf[2048];
+    char    buf[2048];
 #endif
-    const Char * const *a = va;
-    const Char * const *b = vb;
 
     if (!a)			/* check for NULL */
 	return (b ? 1 : 0);
     if (!b)
-	return -1;
+	return (-1);
 
-    if (!*a)			/* check for NULL */
-	return *b ? 1 : 0;
-    if (!*b)
+    if (!*(Char **)a)			/* check for NULL */
+	return (*(Char **)b ? 1 : 0);
+    if (!*(Char **)b)
 	return (-1);
 
 #if defined(NLS) && !defined(NOSTRCOLL)
-    (void)strcpy(buf, short2str(*a));
-    return (int)strcoll(buf, short2str(*b));
+    (void) strlcpy(buf, short2str(*(Char **)a), sizeof buf);
+    return ((int) strcoll(buf, short2str(*(Char **)b)));
 #else
-    return (int)Strcmp(*a, *b);
+    return ((int) Strcmp(*(Char **)a, *(Char **)b));
 #endif
 }
 #endif /* FILEC */
