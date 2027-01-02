@@ -31,8 +31,13 @@
  */
 
 #include <sys/types.h>
+#ifdef __linux__
+#include <bsd/stdlib.h>
+#include <bsd/unistd.h>
+#else
 #include <stdlib.h>
 #include <unistd.h>
+#endif
 #include <stdarg.h>
 
 #include "csh.h"
@@ -267,7 +272,11 @@ static char *errorlist[] =
     "Malformed file inquiry",
 #define ERR_SELOVFL	109
     "Selector overflow",
-#define ERR_INVALID	110
+#define	ERR_FNBEGIN	110
+    "Function name must begin with a letter",
+#define	ERR_FNALNUM	111
+    "Function name must contain alphanumeric characters",
+#define ERR_INVALID	112
     "Invalid Error"
 };
 
@@ -375,4 +384,36 @@ stderror(int id, ...)
     if (tpgrp > 0)
 	(void) tcsetpgrp(FSHTTY, tpgrp);
     reset();			/* Unwind */
+}
+
+void
+cleanup_push(jmp_buf_t *saved, void (*dispose)(void *), void *resource)
+{
+    getexit(saved);
+    reslab.fn = dispose;
+    reslab.ptr = resource;
+    if (setexit()) {
+	void *cleanup_ptr;
+	void (*cleanup_fn)(void *);
+
+	cleanup_ptr = reslab.ptr;
+	cleanup_fn = reslab.fn;
+	resexit(saved);
+	if (cleanup_fn != NULL)
+	    cleanup_fn(cleanup_ptr);
+	reset();
+    }
+}
+
+void
+cleanup_pop(jmp_buf_t *saved)
+{
+    void *cleanup_ptr;
+    void (*cleanup_fn)(void *);
+
+    cleanup_ptr = reslab.ptr;
+    cleanup_fn = reslab.fn;
+    resexit(saved);
+    if (cleanup_fn != NULL)
+	cleanup_fn(cleanup_ptr);
 }
