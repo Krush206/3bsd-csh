@@ -36,9 +36,15 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <errno.h>
+#ifdef __linux__
+#include <bsd/stdlib.h>
+#include <bsd/string.h>
+#include <bsd/unistd.h>
+#else
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#endif
 #include <stdarg.h>
 
 #include "csh.h"
@@ -92,7 +98,7 @@ static void	pexerr(void);
 static void	texec(Char *, Char **);
 static int	hashname(Char *);
 static int	tellmewhat(struct wordent *, Char *, int len);
-static int	executable(Char *, Char *, bool);
+static int	executable(Char *, Char *, int);
 static int	iscommand(Char *);
 
 
@@ -102,7 +108,7 @@ doexec(Char **v, struct command *t)
 {
     Char *dp, **pv, **av, *sav;
     struct varent *pathv;
-    bool slash;
+    int slash;
     int hashval = 0, hashval1, i;
     Char   *blk[2];
     sigset_t sigset;
@@ -353,7 +359,7 @@ execash(Char **t, struct command *kp)
     int     oSHOUT;
     int     oSHERR;
     int     oOLDSTD;
-    jmp_buf osetexit;
+    jmp_buf_t osetexit;
     int	    my_reenter;
     int     odidfds;
     sig_t   osigint, osigquit, osigterm;
@@ -383,7 +389,7 @@ execash(Char **t, struct command *kp)
 
     lshift(kp->t_dcom, 1);
 
-    getexit(osetexit);
+    getexit(&osetexit);
 
     if ((my_reenter = setexit()) == 0) {
 	SHIN = dcopy(0, -1);
@@ -408,7 +414,7 @@ execash(Char **t, struct command *kp)
     SHERR = dmove(saveDIAG, oSHERR);
     OLDSTD = dmove(saveSTD, oOLDSTD);
 
-    resexit(osetexit);
+    resexit(&osetexit);
     if (my_reenter)
 	stderror(ERR_SILENT);
 }
@@ -496,7 +502,7 @@ iscommand(Char *name)
     Char **pv;
     Char *sav;
     struct varent *v;
-    bool slash = any(short2str(name), '/');
+    int slash = any(short2str(name), '/');
     int hashval = 0, hashval1, i;
 
     v = adrof(STRpath);
@@ -551,7 +557,7 @@ cont:
  * This is a bit kludgy, but in the name of optimization...
  */
 static int
-executable(Char *dir, Char *name, bool dir_ok)
+executable(Char *dir, Char *name, int dir_ok)
 {
     struct stat stbuf;
     Char    path[MAXPATHLEN], *dp, *sp;
@@ -627,7 +633,7 @@ tellmewhat(struct wordent *lexp, Char *str, int len)
     int i;
     struct biltins *bptr;
     struct wordent *sp = lexp->next;
-    bool    aliased = 0, found;
+    int    aliased = 0, found;
     Char   *s0, *s1, *s2, *cmd;
     Char    qc;
 
@@ -684,7 +690,7 @@ tellmewhat(struct wordent *lexp, Char *str, int len)
     if ((i = iscommand(sp->word)) != 0) {
 	Char **pv;
 	struct varent *v;
-	bool    slash = any(short2str(sp->word), '/');
+	int    slash = any(short2str(sp->word), '/');
 
 	v = adrof(STRpath);
 	if (v == 0 || v->vec[0] == 0 || slash)
