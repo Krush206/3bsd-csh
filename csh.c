@@ -37,12 +37,23 @@
 #include <fcntl.h>
 #include <errno.h>
 #include <pwd.h>
+#ifdef __linux__
+#include <bsd/stdlib.h>
+#include <bsd/string.h>
+#else
 #include <stdlib.h>
 #include <string.h>
+#endif
 #include <locale.h>
+#ifdef __linux__
+#include <bsd/unistd.h>
+#include <bsd/vis.h>
+#else
 #include <unistd.h>
 #include <vis.h>
+#endif
 #include <stdarg.h>
+#include <time.h>
 
 #include "csh.h"
 #include "proc.h"
@@ -62,31 +73,106 @@
  * June, 1991
  */
 
+struct Bin      B;
+struct whyle      *whyles;
+struct varent       shvhed, aliases;
+struct Hist       Histlist;
+int    chkstop;		/* Warned of stopped jobs... allow exit */
+int    didfds;			/* Have setup i/o fd's for child */
+int    doneinp;		/* EOF indicator after reset from readc */
+int    exiterr;		/* Exit if error or non-zero exit status */
+int    child;			/* Child shell ... errors cause exit */
+int    haderr;			/* Reset was because of an error */
+int    intty;			/* Input is a tty */
+int    intact;			/* We are interactive... therefore prompt */
+int    justpr;			/* Just print because of :p hist mod */
+int    loginsh;		/* We are a loginsh -> .login/.logout */
+int    neednote;		/* Need to pnotify() */
+int    noexec;			/* Don't execute, just syntax check */
+int    pjobs;			/* want to print jobs if interrupted */
+int    setintr;		/* Set interrupts on/off -> Wait intr... */
+int    timflg;			/* Time the next waited for command */
+int    havhash;		/* path hashing is available */
+int    filec;			/* doing filename expansion */
+Char   *arginp;			/* Argument input for sh -c and internal `xx` */
+int     onelflg;		/* 2 -> need line for -t, 1 -> exit on read */
+Char   *ffile;			/* Name of shell file for $0 */
+struct timeval time0;		/* Time at which the shell started */
+struct rusage ru0;
+Char   *doldol;			/* Character pid for $$ */
+int	backpid;		/* Pid of the last background process */
+uid_t	uid, euid;		/* Invokers uid */
+gid_t	gid, egid;		/* Invokers gid */
+time_t  chktim;			/* Time mail last checked */
+pid_t	shpgrp;			/* Pgrp of shell */
+pid_t	tpgrp;			/* Terminal process group */
+pid_t	opgrp;			/* Initial pgrp and tty pgrp */
+int   SHIN;			/* Current shell input (script) */
+int   SHOUT;			/* Shell output */
+int   SHERR;			/* Diagnostic output... shell errs go here */
+int   OLDSTD;			/* Old standard input (def for cmds) */
+jmp_buf_t reslab;
+int exitset;
+Char   *gointr;			/* Label for an onintr transfer */
+sig_t parintr;			/* Parents interrupt catch */
+sig_t parterm;			/* Parents terminate catch */
+int     AsciiOnly;		/* If set only 7 bits is expected in characters */
+struct Ain lineloc;
+int    cantell;		/* Is current source tellable ? */
+Char   *lap;
+struct wordent *alhistp;	/* Argument list (first) */
+struct wordent *alhistt;	/* Node after last in arg list */
+Char  **alvec;		/* The (remnants of) alias vector */
+int   gflag;			/* After tglob -> is globbing needed? */
+Char   *pargs;			/* Pointer to start current word */
+long    pnleft;			/* Number of chars left in pargs */
+Char   *pargcp;			/* Current index into pargs */
+struct wordent paraml;		/* Current lexical word list */
+int     eventno;		/* Next events number */
+int     lastev;			/* Last event reference (default) */
+Char    HIST;			/* history invocation character */
+Char    HISTSUB;		/* auto-substitute character */
+char   *bname;
+Char   *Vsav;
+Char   *Vdp;
+Char   *Vexpath;
+char  **Vt;
+Char  **evalvec;
+Char   *evalp;
+Char   *word_chars;
+Char   *STR_SHELLPATH;
+Char   *STR_BSHELL;
+Char   *STR_WORD_CHARS;
+Char  **STR_environ;
+
 Char   *dumphist[] = {STRhistory, STRmh, 0, 0};
 Char   *loadhist[] = {STRsource, STRmh, STRtildothist, 0};
 
+FILE *cshin, *cshout, *csherr;
+
 int     nofile = 0;
-bool    reenter = 0;
-bool    nverbose = 0;
-bool    nexececho = 0;
-bool    quitit = 0;
-bool    fast = 0;
-bool    batch = 0;
-bool    mflag = 0;
-bool    prompt = 1;
-bool    enterhist = 0;
-bool    tellwhat = 0;
+int    reenter = 0;
+int    nverbose = 0;
+int    nexececho = 0;
+int    quitit = 0;
+int    fast = 0;
+int    batch = 0;
+int    mflag = 0;
+int    prompt = 1;
+int    enterhist = 0;
+int    tellwhat = 0;
+int     insource;
 
 extern char **environ;
 
 static int	readf(void *, char *, int);
-static fpos_t	seekf(void *, fpos_t, int);
+static off_t	seekf(void *, off_t, int);
 static int	writef(void *, const char *, int);
 static int	closef(void *);
 static int	srccat(Char *, Char *);
-static int	srcfile(char *, bool, bool);
+static int	srcfile(char *, int, int);
 static void	phup(int);
-static void	srcunit(int, bool, bool);
+static void	srcunit(int, int, int);
 static void	mailchk(void);
 static Char   **defaultpath(void);
 
@@ -633,7 +719,7 @@ srccat(Char *cp, Char *dp)
  * Source to a file putting the file descriptor in a safe place (> 2).
  */
 static int
-srcfile(char *f, bool onlyown, bool flag)
+srcfile(char *f, int onlyown, int flag)
 {
     int unit;
 
@@ -650,9 +736,8 @@ srcfile(char *f, bool onlyown, bool flag)
  * Source to a unit.  If onlyown it must be our file or our group or
  * we don't chance it.	This occurs on ".cshrc"s and the like.
  */
-int     insource;
 static void
-srcunit(int unit, bool onlyown, bool hflg)
+srcunit(int unit, int onlyown, int hflg)
 {
     /* We have to push down a lot of state here */
     /* All this could go into a structure */
@@ -661,21 +746,34 @@ srcunit(int unit, bool onlyown, bool hflg)
     Char   *ogointr = gointr, *oarginp = arginp;
     Char   *oevalp = evalp, **oevalvec = evalvec;
     int     oonelflg = onelflg;
-    bool    oenterhist = enterhist;
+    int    oenterhist = enterhist;
     char    OHIST = HIST;
-    bool    otell = cantell;
+    int    otell = cantell;
+    int savefd[3];
 
     struct Bin saveB;
     sigset_t sigset, osigset;
-    jmp_buf oldexit;
+    jmp_buf_t oldexit;
 
     /* The (few) real local variables */
     int     my_reenter;
 
     if (unit < 0)
 	return;
-    if (didfds)
+    if (didfds) {
+	int i;
+
+	/*
+	 * doio() installs pipes and redirections on 0, 1, and 2. Preserve
+	 * them before donefds() so commands read from a sourced file inherit
+	 * the calling builtin's standard descriptors.
+	 */
+	for (i = 0; i < 3; i++)
+	    savefd[i] = dcopy(i, -1);
 	donefds();
+	for (i = 0; i < 3; i++)
+	    (void) dmove(savefd[i], i);
+    }
     if (onlyown) {
 	struct stat stb;
 
@@ -696,7 +794,7 @@ srcunit(int unit, bool onlyown, bool hflg)
      * efficient globally on many variable references however.
      */
     insource = 1;
-    getexit(oldexit);
+    getexit(&oldexit);
 
     if (setintr) {
 	sigemptyset(&sigset);
@@ -750,7 +848,7 @@ srcunit(int unit, bool onlyown, bool hflg)
 	cantell = otell;
     }
 
-    resexit(oldexit);
+    resexit(&oldexit);
     /*
      * If process reset() (effectively an unwind) then we must also unwind.
      */
@@ -905,7 +1003,7 @@ pintr(int notused)
 }
 
 void
-pintr1(bool wantnl)
+pintr1(int wantnl)
 {
     Char **v;
     sigset_t sigset, osigset;
@@ -925,7 +1023,6 @@ pintr1(bool wantnl)
     }
     sigdelset(&osigset, SIGCHLD);
     sigprocmask(SIG_SETMASK, &osigset, NULL);
-    (void) fpurge(cshout);
     (void) endpwent();
 
     /*
@@ -965,14 +1062,14 @@ pintr1(bool wantnl)
  */
 static struct command *savet = NULL;
 void
-process(bool catch)
+process(int catch)
 {
-    jmp_buf osetexit;
+    jmp_buf_t osetexit;
     struct command *t = savet;
     sigset_t sigset;
 
     savet = NULL;
-    getexit(osetexit);
+    getexit(&osetexit);
     for (;;) {
 	pendjob();
 	paraml.next = paraml.prev = &paraml;
@@ -1000,7 +1097,7 @@ process(bool catch)
 	    if (!catch) {
 		/* unwind */
 		doneinp = 0;
-		resexit(osetexit);
+		resexit(&osetexit);
 		savet = t;
 		reset();
 	    }
@@ -1023,6 +1120,16 @@ process(bool catch)
 	    chkstop--;
 	if (neednote)
 	    pnote();
+	if (pnoprocesses) {
+	    struct process *fp;
+	    struct process *pp;
+
+	    for (pp = (fp = &proclist)->p_next; pp != NULL; pp = (fp = pp)->p_next) {
+		fp->p_next = pp->p_next;
+		pfree(pp);
+		pp = fp;
+	    }
+	}
 	if (intty && prompt && evalvec == 0) {
 	    mailchk();
 	    /*
@@ -1085,6 +1192,8 @@ process(bool catch)
 	if (seterr)
 	    stderror(ERR_OLD);
 
+	if (setintr)
+	    (void) sigprocmask(SIG_UNBLOCK, &sigset, NULL);
 	execute(savet, (tpgrp > 0 ? tpgrp : -1), NULL, NULL);
 
 	/*
@@ -1093,7 +1202,7 @@ process(bool catch)
 	freelex(&paraml);
 	freesyn((struct command *) savet), savet = NULL;
     }
-    resexit(osetexit);
+    resexit(&osetexit);
     savet = t;
 }
 
@@ -1102,7 +1211,7 @@ void
 dosource(Char **v, struct command *t)
 {
     Char *f;
-    bool    hflg = 0;
+    int    hflg = 0;
     Char    buf[BUFSIZ];
     char    sbuf[BUFSIZ];
 
@@ -1137,7 +1246,7 @@ mailchk(void)
     time_t  t;
     int     intvl, cnt;
     struct stat stb;
-    bool    new;
+    int    new;
 
     v = adrof(STRmail);
     if (v == 0)
@@ -1221,8 +1330,8 @@ writef(void *oreo, const char *buf, int siz)
     return write(DESC(oreo), buf, siz);
 }
 
-static fpos_t
-seekf(void *oreo, fpos_t off, int whence)
+static off_t
+seekf(void *oreo, off_t off, int whence)
 {
     return lseek(DESC(oreo), off, whence);
 }
