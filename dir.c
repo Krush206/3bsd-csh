@@ -33,9 +33,15 @@
 #include <sys/param.h>
 #include <sys/stat.h>
 #include <errno.h>
+#ifdef __linux__
+#include <bsd/stdlib.h>
+#include <bsd/string.h>
+#include <bsd/unistd.h>
+#else
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#endif
 #include <stdarg.h>
 
 #include "csh.h"
@@ -43,6 +49,8 @@
 #include "extern.h"
 
 /* Directory management. */
+
+struct directory *dcwd;
 
 static struct directory
 		*dfind(Char *);
@@ -608,7 +616,7 @@ dcanon(Char *cp, Char *p)
 {
     Char *sp;
     Char *p1, *p2;	/* general purpose */
-    bool    slash;
+    int    slash;
 
     Char    link[MAXPATHLEN];
     char    tlink[MAXPATHLEN];
