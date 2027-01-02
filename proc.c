@@ -33,9 +33,15 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <errno.h>
+#ifdef __linux__
+#include <bsd/unistd.h>
+#include <bsd/stdlib.h>
+#include <bsd/string.h>
+#else
 #include <unistd.h>
 #include <stdlib.h>
 #include <string.h>
+#endif
 #include <stdarg.h>
 
 #include "csh.h"
@@ -45,6 +51,13 @@
 
 #define BIGINDEX	9	/* largest desirable job index */
 
+struct process proclist;	/* list head of all processes */
+int    pnoprocesses = 1;	/* pchild found nothing to wait for */
+struct process *pholdjob;	/* one level stack of current jobs */
+struct process *pcurrjob;	/* current job */
+struct process *pcurrent;	/* current job in table */
+struct process *pprevious;	/* previous job in table */
+int    pmaxindex;		/* current maximum job index */
 static struct rusage zru;
 
 static void	 pflushall(void);
@@ -55,9 +68,115 @@ static int	 pprint(struct process *, int);
 static void	 ptprint(struct process *);
 static void	 pads(Char *);
 static void	 pkill(Char **v, int);
-static struct	process
-		*pgetcurr(struct process *);
+static struct
+       process	*pgetcurr(struct process *);
 static void	 okpcntl(void);
+static const
+       char	*csh_siglist(int);
+
+/*
+ * Modern glibc (>= 2.32) no longer declares sys_siglist in <signal.h>.
+ * strsignal(3) returns full descriptive text ("Hangup", "Segmentation
+ * fault", ...), which breaks both "kill -l"'s short-name listing and
+ * dokill()'s name matching against user-typed mnemonics like "HUP", so
+ * a real short-name table is needed instead of a naive strsignal() swap.
+ * Written as a switch rather than a designated-initializer array, since
+ * designated initializers are C99 and this file targets ANSI C (C89).
+ */
+static const char *
+csh_siglist(int signum)
+{
+    /*
+     * SIGRTMIN/SIGRTMAX are not compile-time constants on glibc (they
+     * are function calls reading the process's reserved real-time
+     * signal range), so they cannot appear as switch case labels and
+     * must be checked separately, at runtime, before the switch.
+     */
+    if (signum >= SIGRTMIN && signum <= SIGRTMAX) {
+	static char rtbuf[32];
+
+	if (signum == SIGRTMIN)
+	    return "RTMIN";
+	if (signum == SIGRTMAX)
+	    return "RTMAX";
+	if (signum <= (SIGRTMIN + SIGRTMAX) / 2)
+	    snprintf(rtbuf, sizeof rtbuf, "RTMIN+%d", signum - SIGRTMIN);
+	else
+	    snprintf(rtbuf, sizeof rtbuf, "RTMAX-%d", SIGRTMAX - signum);
+	return rtbuf;
+    }
+    switch (signum) {
+    case SIGHUP:
+	return "HUP";
+    case SIGINT:
+	return "INT";
+    case SIGQUIT:
+	return "QUIT";
+    case SIGILL:
+	return "ILL";
+    case SIGTRAP:
+	return "TRAP";
+    case SIGABRT:
+	return "ABRT";
+    case SIGBUS:
+	return "BUS";
+    case SIGFPE:
+	return "FPE";
+    case SIGKILL:
+	return "KILL";
+    case SIGUSR1:
+	return "USR1";
+    case SIGSEGV:
+	return "SEGV";
+    case SIGUSR2:
+	return "USR2";
+    case SIGPIPE:
+	return "PIPE";
+    case SIGALRM:
+	return "ALRM";
+    case SIGTERM:
+	return "TERM";
+#ifdef SIGSTKFLT
+    case SIGSTKFLT:
+	return "STKFLT";
+#endif
+    case SIGCHLD:
+	return "CHLD";
+    case SIGCONT:
+	return "CONT";
+    case SIGSTOP:
+	return "STOP";
+    case SIGTSTP:
+	return "TSTP";
+    case SIGTTIN:
+	return "TTIN";
+    case SIGTTOU:
+	return "TTOU";
+    case SIGURG:
+	return "URG";
+    case SIGXCPU:
+	return "XCPU";
+    case SIGXFSZ:
+	return "XFSZ";
+    case SIGVTALRM:
+	return "VTALRM";
+    case SIGPROF:
+	return "PROF";
+    case SIGWINCH:
+	return "WINCH";
+#ifdef SIGIO
+    case SIGIO:
+	return "IO";
+#endif
+#ifdef SIGPWR
+    case SIGPWR:
+	return "PWR";
+#endif
+    case SIGSYS:
+	return "SYS";
+    }
+    return "";
+}
 
 /*
  * pchild - called at interrupt level by the SIGCHLD signal
@@ -73,15 +192,14 @@ pchild(int notused)
     struct process *pp;
     struct process *fp;
     int pid;
-    extern int insource;
     int save_errno = errno;
-    union wait w;
+    int w;
     int     jobflags;
     struct rusage ru;
 
 loop:
     errno = 0;			/* reset, just in case */
-    pid = wait3(&w.w_status,
+    pid = wait4((pid_t) -1, &w,
        (setintr && (intty || insource) ? WNOHANG | WUNTRACED : WNOHANG), &ru);
 
     if (pid <= 0) {
@@ -103,7 +221,7 @@ found:
     pp->p_flags &= ~(PRUNNING | PSTOPPED | PREPORTED);
     if (WIFSTOPPED(w)) {
 	pp->p_flags |= PSTOPPED;
-	pp->p_reason = w.w_stopsig;
+	pp->p_reason = WSTOPSIG(w);
     }
     else {
 	if (pp->p_flags & (PTIME | PPTIME) || adrof(STRtime))
@@ -111,16 +229,16 @@ found:
 
 	pp->p_rusage = ru;
 	if (WIFSIGNALED(w)) {
-	    if (w.w_termsig == SIGINT)
+	    if (w == SIGINT)
 		pp->p_flags |= PINTERRUPTED;
 	    else
 		pp->p_flags |= PSIGNALED;
-	    if (w.w_coredump)
+	    if (w)
 		pp->p_flags |= PDUMPED;
-	    pp->p_reason = w.w_termsig;
+	    pp->p_reason = WTERMSIG(w);
 	}
 	else {
-	    pp->p_reason = w.w_retcode;
+	    pp->p_reason = WEXITSTATUS(w);
 	    if (pp->p_reason != 0)
 		pp->p_flags |= PAEXITED;
 	    else
@@ -229,11 +347,7 @@ pwait(void)
     for (pp = (fp = &proclist)->p_next; pp != NULL; pp = (fp = pp)->p_next)
 	if (pp->p_pid == 0) {
 	    fp->p_next = pp->p_next;
-	    xfree((ptr_t) pp->p_command);
-	    if (pp->p_cwd && --pp->p_cwd->di_count == 0)
-		if (pp->p_cwd->di_next == 0)
-		    dfree(pp->p_cwd);
-	    xfree((ptr_t) pp);
+	    pfree(pp);
 	    pp = fp;
 	}
     sigprocmask(SIG_SETMASK, &osigset, NULL);
@@ -355,6 +469,7 @@ loop:
 	    pp->p_flags & PRUNNING) {
 	    sigemptyset(&sigset);
 	    sigsuspend(&sigset);
+	    set(STRstatus, putn(pp->p_reason));
 	    goto loop;
 	}
     sigprocmask(SIG_SETMASK, &osigset, NULL);
@@ -641,15 +756,13 @@ pendjob(void)
  * pprint - print a job
  */
 static int
-pprint(struct process *pp, bool flag)
+pprint(struct process *pp, int flag)
 {
     int status, reason;
     struct process *tp;
     int     jobflags, pstatus;
-    bool hadnl = 1;	/* did we just have a newline */
+    int hadnl = 1;	/* did we just have a newline */
     char   *format;
-
-    (void) fpurge(cshout);
 
     while (pp->p_pid != pp->p_jobid)
 	pp = pp->p_friends;
@@ -725,9 +838,7 @@ pprint(struct process *pp, bool flag)
 			    && reason != SIGINT
 			    && (reason != SIGPIPE
 				|| (pp->p_flags & PPOU) == 0))) {
-			(void) fprintf(cshout, format,
-				       sys_siglist[(unsigned char)
-						   pp->p_reason]);
+			(void) fprintf(cshout, format, strsignal(pp->p_reason));
 			hadnl = 0;
 		    }
 		    break;
@@ -948,10 +1059,10 @@ dokill(Char **v, struct command *t)
 		else if (signum == 0)
 		    (void) fputc('0', cshout); /* 0's symbolic name is '0' */
 		else
-		    (void) fprintf(cshout, "%s ", sys_signame[signum]);
+		    (void) fprintf(cshout, "%s ", csh_siglist(signum));
 	    } else {
 		for (signum = 1; signum < NSIG; signum++) {
-		    (void) fprintf(cshout, "%s ", sys_signame[signum]);
+		    (void) fprintf(cshout, "%s ", csh_siglist(signum));
 		    if (signum == NSIG / 2)
 			(void) fputc('\n', cshout);
 	    	}
@@ -978,9 +1089,9 @@ dokill(Char **v, struct command *t)
 	    }
 
 	    for (signum = 1; signum < NSIG; signum++)
-		if (!strcasecmp(sys_signame[signum], name) ||
+		if (!strcasecmp(csh_siglist(signum), name) ||
 		    (strlen(name) > 3 && !strncasecmp("SIG", name, 3) &&
-		     !strcasecmp(sys_signame[signum], name + 3)))
+		     !strcasecmp(csh_siglist(signum), name + 3)))
 			break;
 
 	    if (signum == NSIG) {
@@ -1123,7 +1234,7 @@ pstart(struct process *pp, int foregnd)
 }
 
 void
-panystop(bool neednl)
+panystop(int neednl)
 {
     struct process *pp;
 
@@ -1233,7 +1344,7 @@ int
 pfork(struct command *t, int wanttty)
 {
     int pid;
-    bool    ignint = 0;
+    int    ignint = 0;
     int     pgrp;
     sigset_t sigset, osigset;
 
@@ -1308,6 +1419,7 @@ pfork(struct command *t, int wanttty)
 	    (void) setpgid(pid, pcurrjob ? pcurrjob->p_jobid : pid);
 	palloc(pid, t);
 	sigprocmask(SIG_SETMASK, &osigset, NULL);
+	pnoprocesses = 0;
     }
 
     return (pid);
@@ -1365,4 +1477,14 @@ pgetty(int wanttty, int pgrp)
 
     if (tpgrp > 0)
 	tpgrp = 0;		/* gave tty away */
+}
+
+void
+pfree(struct process *pp)
+{
+    xfree((ptr_t) pp->p_command);
+    if (pp->p_cwd && --pp->p_cwd->di_count == 0)
+	if (pp->p_cwd->di_next == 0)
+	    dfree(pp->p_cwd);
+    xfree((ptr_t) pp);
 }
